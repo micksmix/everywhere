@@ -397,4 +397,26 @@ final class SearchPerformanceTests: XCTestCase {
             }
         }
     }
+
+    func testPreparedMetadataOrdersStayCorrectAcrossSelectivePatches() throws {
+        try populate(directories: 4, files: 16)
+        let disk = try Database(path: db.path)
+        let keys: [SortKey] = [.size, .kind, .modified]
+        for key in keys { try db.prepareSearchIndex(sortKey: key, ascending: true) }
+
+        let name = "report-0-0.txt"
+        let id = try XCTUnwrap(tree.id(for: "/Home/group-0/\(name)"))
+        let parent = try XCTUnwrap(tree.id(for: "/Home/group-0"))
+        for (size, modified, isDirectory) in [(1_000 as Int64, 0.0, false), (1_000, 1_000, false), (1_000, 1_000, true)] {
+            try db.insert(rows: [IndexRow(id: id, parent: parent, name: name, isDir: isDirectory, size: size, modified: modified)])
+            for key in keys {
+                let request = SearchRequest(text: "report", sortKey: key, limit: 64)
+                let memory = try db.search(request, useMemory: true)
+                let expected = try disk.search(request, useMemory: false)
+                XCTAssertEqual(memory.entries, expected.entries, key.rawValue)
+                XCTAssertEqual(memory.total, expected.total)
+                XCTAssertEqual(memory.cacheStatistics.sortCount, keys.count)
+            }
+        }
+    }
 }

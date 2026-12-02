@@ -125,6 +125,64 @@ final class SearchScopeTests: XCTestCase {
         }
     }
 
+    func testScopedRecentPagesStayExactWhenRecentGlobalRowsMissTheScope() throws {
+        try fixture { database, tree in
+            let archive = TestTree(db: database, rootPath: "/Remote/Archive")
+            let firstTie = try archive.add(path: "/Remote/Archive/z-first.txt", modified: 1)
+            let secondTie = try archive.add(path: "/Remote/Archive/a-second.txt", modified: 1)
+            let newest = try archive.add(path: "/Remote/Archive/newest.txt", modified: 10)
+            try archive.add(path: "/Remote/Archive/.hidden", modified: 11)
+            try archive.add(path: "/Remote/Archive/Folder", isDir: true, modified: 12)
+            try database.beginBulkLoad()
+            for index in 0..<2_100 {
+                try tree.add(path: "/Other/\(index).txt", modified: 5)
+            }
+            try database.endBulkLoad()
+
+            let scope = SearchScope(name: "Remote", folders: ["/Remote", "/Remote/Archive"])
+            let expected = [[newest], [secondTie], [firstTie], []]
+            for offset in expected.indices {
+                let request = SearchRequest(kind: .files, includeHidden: false, limit: 1, offset: offset, scope: scope)
+                let page = try database.search(request)
+                XCTAssertEqual(page.total, 3)
+                XCTAssertEqual(page.entries.map(\.id), expected[offset])
+            }
+            let deepPage = try database.search(SearchRequest(kind: .files, limit: 1, offset: 2_048, scope: scope))
+            XCTAssertEqual(deepPage.total, 4)
+            XCTAssertTrue(deepPage.entries.isEmpty)
+            let directories = try database.search(SearchRequest(kind: .folders, scope: scope))
+            XCTAssertEqual(directories.total, 2)
+            XCTAssertEqual(Set(directories.entries.map(\.path)), ["/Remote/Archive/Folder", "/Remote/Archive"])
+        }
+    }
+
+    func testRecursiveLocationPlanSeeksChildrenByParent() throws {
+        try fixture { database, tree in
+            let root = try tree.add(path: "/Disk", isDir: true)
+            try tree.add(path: "/Disk/nested/deeper/needle.txt")
+            try tree.add(path: "/Other/nested/deeper/needle.txt")
+            let scope = SearchScope(name: "Disk", folders: ["/Disk"])
+            let result = try database.search(SearchRequest(text: "needle", scope: scope))
+            XCTAssertEqual(result.entries.map(\.path), ["/Disk/nested/deeper/needle.txt"])
+
+            var connection: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(database.path, &connection, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            let reader = try XCTUnwrap(connection)
+            defer { sqlite3_close(reader) }
+            let scopeSQL = Database.recursiveFolderScopeSQL("scope0", anchors: [root])
+            let sql = "EXPLAIN QUERY PLAN WITH RECURSIVE \(scopeSQL) SELECT id FROM scope0"
+            var statement: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(reader, sql, -1, &statement, nil), SQLITE_OK)
+            let plan = try XCTUnwrap(statement)
+            defer { sqlite3_finalize(plan) }
+            var details: [String] = []
+            while sqlite3_step(plan) == SQLITE_ROW {
+                details.append(String(cString: sqlite3_column_text(plan, 3)))
+            }
+            XCTAssertTrue(details.contains { $0.contains("entries_parent_name (parent=?)") }, details.joined(separator: "\n"))
+        }
+    }
+
     func testScopedSQLLiteralPrefilterPreservesPunctuationAndUnicode() throws {
         try fixture { database, tree in
             let names = ["100%_done\\\\path'quote.txt", "100xxdone-path.txt", "Kelvin.txt", "ſample.txt", "work_report.pdf"]

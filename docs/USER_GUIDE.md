@@ -23,6 +23,7 @@ Choose **Everywhere → About Everywhere** for license information and the
 
 - [Open or return to Everywhere](#open-or-return-to-everywhere)
 - [Find a file or folder](#find-a-file-or-folder)
+- [Shorten paths with aliases](#shorten-paths-with-aliases)
 - [Use search modifiers](#use-search-modifiers)
 - [Search with patterns](#search-with-patterns)
 - [Filter by type, size, date, or folder](#filter-by-type-size-date-or-folder)
@@ -85,7 +86,7 @@ identified in advance.
 2. Type a name, such as `report`. Searching starts immediately as you type.
 3. Choose **All**, **Folders**, or **Files** beside the search controls.
 4. Click a result column heading to sort the search results; click again to reverse the order. The column and direction are saved across launches.
-5. Drag column boundaries to resize them. The app saves the column layout. Cells stay on one line; long values are truncated in the middle. Widen a column or the window to reveal more text.
+5. Drag a column heading’s edge to resize the column. Scroll sideways when columns extend past the window. The app saves the column layout. Long values stay on one line and are truncated in the middle until the column is wide enough.
 
 The **Path** column sorts complete paths, ignoring case. The ordering applies to all
 matches before pages load, so scrolling continues the same order.
@@ -104,6 +105,17 @@ hidden-file filters and applies across all pages. Clearing a query with **×**, 
 direction are used for typed searches; opening the app starts with recent items.
 
 Everywhere searches names and paths, not the text inside documents.
+
+## Shorten paths with aliases
+
+1. Open **Settings → Path Aliases** and click **Add Alias…**.
+2. Enter an absolute **Folder Path** or click **Choose Folder…**. Enter an **Alias** and click **Save**.
+
+Mapping `/Volumes/personal_folder/SalMBBS/` to `sh:user_configured` displays
+`sh:user_configured/Notes/report.pdf` for the corresponding file. If several aliases
+match, the most specific folder wins. Hover over a result to see its full path.
+Search, sorting, and file actions such as **Open**, **Show in Finder**, and **Copy Path**
+use the full path. Changes appear immediately without reindexing.
 
 ## Use search modifiers
 
@@ -755,7 +767,7 @@ Live folder updates reuse the existing indexed folder tree.
 ## Settings navigation
 
 Settings uses a category sidebar on the left and the selected controls on the right.
-Choose General, Shortcuts, Terminal, or Updates for app preferences. Search Scopes,
+Choose General, Shortcuts, Terminal, or Updates for app preferences. Search Scopes, Path Aliases,
 Search Performance, Indexing, Index Locations, Custom Exclusions, Built-in Exclusions, Index Storage, and
 File Access each have a separate pane. Resize the window or scroll within a pane as needed.
 

@@ -15,7 +15,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             searchBar
             Divider()
-            ResultsTableView()
+            ResultsTableView(pathAliasSettings: viewModel.pathAliasSettings)
                 .overlay {
                     if !viewModel.searchText.isEmpty && viewModel.results.isEmpty && indexService.phase == .idle {
                         emptyState

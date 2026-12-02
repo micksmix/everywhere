@@ -62,7 +62,8 @@ Click **?** beside the search field for tips, or read the
 - **Keep projects in reach.** Save named folder sets and search expressions as
   scopes, then pin favorites or choose a default. Switching scopes filters the
   index without starting a scan.
-- **Do more from the results.** Sort columns, preview with Quick Look, open in
+- **Do more from the results.** Sort and resize columns, scroll wide results,
+  shorten displayed paths with folder aliases, preview with Quick Look, open in
   another app or Terminal, reveal in Finder, and copy files, names, or paths.
 - **Find files on disconnected drives.** Retain the last indexed metadata for
   removable and network volumes. Reconnect the drive to open or preview a file.

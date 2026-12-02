@@ -112,8 +112,10 @@ struct NameQuery {
     }
 
     func matches(_ name: String) -> Bool {
-        let bytes = Array(name.utf8)
-        return bytes.withUnsafeBufferPointer { matches(bytes: $0, isASCII: bytes.allSatisfy { $0 < 128 }) }
+        var name = name
+        return name.withUTF8 { bytes in
+            matches(bytes: bytes, isASCII: bytes.allSatisfy { $0 < 128 })
+        }
     }
 
     private static func glob(_ bytes: UnsafeBufferPointer<UInt8>, pattern: [UInt8], matchCase: Bool) -> Bool {

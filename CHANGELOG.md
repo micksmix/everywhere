@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.15.0
+
+- Resize search result columns beyond the window width and scroll horizontally ([#6](https://github.com/micksmix/everywhere/issues/6)).
+- Add configurable folder aliases for the Path column ([#7](https://github.com/micksmix/everywhere/issues/7)).
+- Fix slow location-scoped searches on large indexes, including recent items and Match Path ([#4](https://github.com/micksmix/everywhere/issues/4)).
+- Speed up broad disk searches, shared-name cache operations, and scrolling through result pages.
+
 ## 1.14.0
 
 - Make the menu bar icon minimize the search window back to the menu bar, not the Dock, and reliably restore it on the next click.

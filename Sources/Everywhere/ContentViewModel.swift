@@ -14,6 +14,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         }
     }
     let scopeSettings: SearchScopeSettings
+    let pathAliasSettings: PathAliasSettings
     @Published private(set) var scopes: [SearchScope] = []
     @Published var selectedScopeID: UUID? {
         didSet {
@@ -98,6 +99,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         self.database = database
         self.indexService = indexService
         scopeSettings = SearchScopeSettings(defaults: defaults)
+        pathAliasSettings = PathAliasSettings(defaults: defaults)
         scopes = scopeSettings.orderedScopes
         selectedScopeID = scopeSettings.defaultScopeID
         scheduleSearch()
@@ -466,11 +468,11 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func copyPath(_ entries: [Entry]) {
+    func copyPath(_ entries: [Entry], to pasteboard: NSPasteboard = .general) {
         let paths = entries.map(\.path).joined(separator: "\n")
         guard !paths.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(paths, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(paths, forType: .string)
     }
 
     func copyName(_ entries: [Entry]) {

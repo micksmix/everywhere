@@ -156,6 +156,7 @@ final class FilenameIndex {
               let ends = nameRunEnds[ordering], let order = sortOrders[ordering] else { return nil }
         recentOrders.removeAll { $0 == ordering }
         recentOrders.append(ordering)
+        let acceptsWholeRun = filters == nil && request.kind == .all
         var matches: [UInt32] = []
         var nameMatches: [Int: Bool] = [:]
         try names.withUnsafeBufferPointer { bytes in
@@ -168,6 +169,18 @@ final class FilenameIndex {
                 guard request.includeHidden || bytes[representative.nameOffset] != 46 else { continue }
                 var matched = nameMatches[representative.nameOffset]
                 if matched == false { continue }
+                func nameMatchesRun() -> Bool {
+                    if let matched { return matched }
+                    let name = UnsafeBufferPointer(start: bytes.baseAddress!.advanced(by: representative.nameOffset), count: Int(representative.nameLength))
+                    let found = matchesName(representative, name)
+                    matched = found
+                    nameMatches[representative.nameOffset] = found
+                    return found
+                }
+                if acceptsWholeRun {
+                    if nameMatchesRun() { matches.append(contentsOf: order[start..<end]) }
+                    continue
+                }
                 for position in start..<end {
                     if (position - start) % 256 == 0 { try cancellation?.check() }
                     let index = order[position]
@@ -175,12 +188,7 @@ final class FilenameIndex {
                     guard request.kind != .files || !row.isDirectory,
                           request.kind != .folders || row.isDirectory else { continue }
                     if let filters, !filters.matches(row, bytes: bytes) { continue }
-                    if matched == nil {
-                        let name = UnsafeBufferPointer(start: bytes.baseAddress!.advanced(by: row.nameOffset), count: Int(row.nameLength))
-                        matched = matchesName(row, name)
-                        nameMatches[row.nameOffset] = matched
-                    }
-                    guard matched == true else { break }
+                    guard nameMatchesRun() else { break }
                     matches.append(index)
                 }
             }
@@ -463,6 +471,9 @@ final class FilenameIndex {
         var idsChanged = false
         var namesChanged = false
         var pathsChanged = false
+        var sizesChanged = false
+        var kindsChanged = false
+        var modifiedDatesChanged = false
         var directoriesChanged = false
         for (offset, id) in changedIDs.enumerated() {
             if offset % 256 == 0 { try cancellation?.check() }
@@ -479,6 +490,9 @@ final class FilenameIndex {
             idsChanged = idsChanged || addedOrRemoved
             namesChanged = namesChanged || addedOrRemoved || !sameName
             pathsChanged = pathsChanged || addedOrRemoved || !sameName || !sameParent
+            sizesChanged = sizesChanged || old?.size != replacement?.size
+            kindsChanged = kindsChanged || old?.isDirectory != replacement?.isDir
+            modifiedDatesChanged = modifiedDatesChanged || old?.modified != replacement?.modified
             if old == nil && replacement == nil { directoriesChanged = true }
             if old?.isDirectory == true || replacement?.isDir == true {
                 directoriesChanged = directoriesChanged || addedOrRemoved || !sameName || !sameParent || old?.isDirectory != replacement?.isDir
@@ -538,7 +552,15 @@ final class FilenameIndex {
             idOrder = try merged(unchanged, live.sorted { rows[$0].id < rows[$1].id }, cancellation: cancellation) { rows[$0].id < rows[$1].id }
         }
         for ordering in recentOrders {
-            if ordering.key == .path && !pathsChanged || ordering.key == .name && !namesChanged { continue }
+            let orderChanged: Bool
+            switch ordering.key {
+            case .path: orderChanged = pathsChanged
+            case .name: orderChanged = namesChanged
+            case .size: orderChanged = namesChanged || sizesChanged
+            case .kind: orderChanged = namesChanged || kindsChanged
+            case .modified: orderChanged = namesChanged || modifiedDatesChanged
+            }
+            guard orderChanged else { continue }
             guard let previous = sortOrders[ordering] else { continue }
             var retained: [UInt32] = []
             for (offset, index) in previous.enumerated() {
@@ -725,6 +747,7 @@ final class FilenameIndex {
     }
 
     private func compareNames(_ left: Row, _ right: Row) -> ComparisonResult {
+        if left.nameOffset == right.nameOffset { return .orderedSame }
         if left.isASCII && right.isASCII {
             for offset in 0..<min(Int(left.nameLength), Int(right.nameLength)) {
                 let a = names[left.nameOffset + offset]

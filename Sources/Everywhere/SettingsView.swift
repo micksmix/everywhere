@@ -27,7 +27,7 @@ struct SettingsView: View {
                     categoryRows([.general, .shortcuts, .terminal, .updates])
                 }
                 Section("Search & Index") {
-                    categoryRows([.searchScopes, .performance, .indexing, .locations, .exclusions, .builtInExclusions, .storage, .fileAccess])
+                    categoryRows([.searchScopes, .pathAliases, .performance, .indexing, .locations, .exclusions, .builtInExclusions, .storage, .fileAccess])
                 }
             }
             .listStyle(.sidebar)
@@ -84,6 +84,7 @@ struct SettingsView: View {
         case .terminal: terminalSection
         case .updates: updatesSection
         case .searchScopes: SearchScopesSettingsView(store: viewModel.scopeSettings, indexSettings: settings)
+        case .pathAliases: PathAliasesSettingsView(store: viewModel.pathAliasSettings)
         case .performance: performanceSection
         case .indexing:
             indexingSection
@@ -770,6 +771,7 @@ private enum SettingsCategory: String, Hashable {
     case terminal = "Terminal"
     case updates = "Updates"
     case searchScopes = "Search Scopes"
+    case pathAliases = "Path Aliases"
     case performance = "Search Performance"
     case indexing = "Indexing"
     case locations = "Index Locations"
@@ -785,6 +787,7 @@ private enum SettingsCategory: String, Hashable {
         case .terminal: return "terminal"
         case .updates: return "arrow.down.circle"
         case .searchScopes: return "line.3.horizontal.decrease.circle"
+        case .pathAliases: return "tag"
         case .performance: return "speedometer"
         case .indexing: return "arrow.triangle.2.circlepath"
         case .locations: return "folder"

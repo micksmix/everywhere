@@ -23,7 +23,7 @@ let package = Package(
         ),
         .testTarget(
             name: "EverywhereCoreTests",
-            dependencies: ["EverywhereCore"]
+            dependencies: ["EverywhereCore", "Everywhere"]
         )
     ]
 )

@@ -486,6 +486,62 @@ benchmark was removed. Permanent regressions cover cold and warm scoped parity,
 correlated OR/negation, scope switching and candidate narrowing, sorting/paging,
 local and external updates, cache eviction/cancellation, and optional regex groups.
 
+## Scoped SQLite searches — December 2, 2026
+
+A disposable release probe reproduced the slow location switch on an index with
+921,600 synthetic files and 48,495 directory rows across three roots. With a single
+root selected, SQLite chose an automatic index on the directory flag and repeatedly
+examined directories while expanding the scope. Recursive lookups now seek children
+by parent in the existing index. Skipping empty root-ID checks also lets SQLite use
+the parent index for selective scopes. Early scoped recent pages can use a bounded
+prefix of the modified-time index, with an exact count and a fallback for sparse pages.
+Scoped Match Path queries reuse up to 4,096 directory prefixes per search.
+
+| Search | Before | After |
+| --- | ---: | ---: |
+| Empty network-shaped location scope | 34,243.77 ms | 77.28 ms |
+| Empty explicit scope across three locations | 580.54 ms | 287.45 ms |
+| Network-shaped scope, rare Match Path literal, disk mode | 721.00 ms | 52.92 ms |
+
+Timings are medians of three Core searches for up to 200 rows with hidden files
+excluded. The empty searches used fresh database connections with the OS cache warm.
+The literal used a smaller fixture with 115,200 files and 6,075 directory rows.
+Exact totals were identical before and after. The probe used no mounted-share I/O
+and did not measure app rendering or the reporter’s index.
+
+## Faster result pages — December 2, 2026
+
+In disk mode, searches that sort in Swift now keep only enough matches for the
+requested page when its end falls within the first 16,384 results. The scan
+still counts all matches, and larger page ranges use a full sort.
+
+A disposable release probe used 393,216 files across 6,144 leaf folders, with
+repeated filenames, mixed case and Unicode. The medians below are from three
+searches per case with the OS and SQLite caches warm and a 200-row page. All
+12 cases returned identical totals, ordered IDs, and full paths.
+
+| Disk search | Before | After |
+| --- | ---: | ---: |
+| Broad Name sort, first page | 4,349.43 ms | 376.49 ms |
+| Broad Name sort, second page | 4,394.13 ms | 380.28 ms |
+| Broad Name sort, offset 10,000 | 4,482.71 ms | 756.28 ms |
+| Broad Path sort, first page | 2,110.28 ms | 206.78 ms |
+| Broad Size sort, first page | 2,171.13 ms | 144.23 ms |
+| Broad Date Modified sort, first page | 2,013.01 ms | 142.42 ms |
+| Narrow Name search, eight matches | 146.71 ms | 135.77 ms |
+
+In a release probe with 327,680 files sharing 1,024 distinct names, prepared
+name-order rebuild time fell from 290.19 to 229.73 ms, and a broad literal
+search fell from 1.77 to 0.52 ms. A size-only update with Size, Kind, and Date
+Modified orders prepared fell from 16.08 to 7.13 ms. The packed cache used the
+same estimated array storage.
+
+The table now appends new results while keeping visible rows in place when
+the query, snapshot, and display settings are unchanged. In an AppKit probe
+with 25 visible rows and five columns, the median table update for a supplied
+200-row append fell from 9.11 to 0.114 ms. Selection and scroll position were
+preserved. The benchmark fixtures were synthetic.
+
 ## Performance regression coverage — November 5, 2026
 
 Run the small committed regression suites with:

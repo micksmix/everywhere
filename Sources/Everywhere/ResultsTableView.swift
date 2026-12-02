@@ -6,43 +6,14 @@ import EverywhereCore
 
 struct ResultsTableView: NSViewRepresentable {
     @EnvironmentObject var viewModel: ContentViewModel
+    @ObservedObject var pathAliasSettings: PathAliasSettings
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(viewModel: viewModel)
+        Coordinator(viewModel: viewModel, pathAliasSettings: pathAliasSettings)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let table = FSTableView()
-        table.headerView = NSTableHeaderView()
-        table.rowHeight = 22
-        table.usesAlternatingRowBackgroundColors = true
-        table.allowsMultipleSelection = true
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.setAccessibilityLabel("Search results")
-
-        let specs: [(id: String, title: String, width: CGFloat, minWidth: CGFloat, maxWidth: CGFloat, flexible: Bool)] = [
-            ("name", "Name", 280, 120, 10_000, true),
-            ("path", "Path", 340, 120, 10_000, true),
-            ("size", "Size", 90, 60, 220, false),
-            ("kind", "Kind", 100, 60, 260, false),
-            ("modified", "Date Modified", 160, 110, 320, false)
-        ]
-
-        for spec in specs {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
-            column.title = spec.title
-            column.width = spec.width
-            column.minWidth = spec.minWidth
-            column.maxWidth = spec.maxWidth
-            column.resizingMask = spec.flexible ? [.autoresizingMask, .userResizingMask] : .userResizingMask
-            if spec.id == "name" || spec.id == "path" {
-                column.sortDescriptorPrototype = NSSortDescriptor(key: spec.id, ascending: true, selector: #selector(NSString.compare(_:)))
-            } else {
-                column.sortDescriptorPrototype = NSSortDescriptor(key: spec.id, ascending: true)
-            }
-            table.addTableColumn(column)
-        }
-
+        let (scroll, table) = Self.makeScrollableTable()
         table.autosaveName = "EverywhereResults"
         table.autosaveTableColumns = true
         table.delegate = context.coordinator
@@ -61,13 +32,47 @@ struct ResultsTableView: NSViewRepresentable {
             table?.togglePreview()
         }
         table.menu = context.coordinator.makeContextMenu()
+        return scroll
+    }
+
+    static func makeScrollableTable() -> (NSScrollView, FSTableView) {
+        let table = FSTableView()
+        table.headerView = NSTableHeaderView()
+        table.rowHeight = 22
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsMultipleSelection = true
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.setAccessibilityLabel("Search results")
+
+        let specs: [(id: String, title: String, width: CGFloat, minWidth: CGFloat)] = [
+            ("name", "Name", 280, 120),
+            ("path", "Path", 340, 120),
+            ("size", "Size", 90, 60),
+            ("kind", "Kind", 100, 60),
+            ("modified", "Date Modified", 160, 110)
+        ]
+
+        for spec in specs {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
+            column.title = spec.title
+            column.width = spec.width
+            column.minWidth = spec.minWidth
+            column.maxWidth = 10_000
+            column.resizingMask = .userResizingMask
+            if spec.id == "name" || spec.id == "path" {
+                column.sortDescriptorPrototype = NSSortDescriptor(key: spec.id, ascending: true, selector: #selector(NSString.compare(_:)))
+            } else {
+                column.sortDescriptorPrototype = NSSortDescriptor(key: spec.id, ascending: true)
+            }
+            table.addTableColumn(column)
+        }
 
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = false
+        scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
-        return scroll
+        return (scroll, table)
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -77,12 +82,14 @@ struct ResultsTableView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         private let viewModel: ContentViewModel
+        private let pathAliasSettings: PathAliasSettings
         private weak var tableView: FSTableView?
         private var lastResults: [Entry] = []
-        private var lastSelection: Set<Int64> = []
+        private var lastResultsGeneration: UInt64?
         private var syncingSortDescriptors = false
         private var lastAvailabilityRevision: UInt64 = 0
         private var lastHighlightRequest = SearchRequest()
+        private var lastPathAliases: [PathAlias] = []
         private var highlights: SearchHighlights
         private var pendingFirstResultGeneration: UInt64?
 
@@ -95,8 +102,9 @@ struct ResultsTableView: NSViewRepresentable {
             return formatter
         }()
 
-        init(viewModel: ContentViewModel) {
+        init(viewModel: ContentViewModel, pathAliasSettings: PathAliasSettings) {
             self.viewModel = viewModel
+            self.pathAliasSettings = pathAliasSettings
             highlights = SearchHighlights(request: viewModel.displayedRequest)
         }
 
@@ -193,7 +201,7 @@ struct ResultsTableView: NSViewRepresentable {
                 return cell
             }
 
-            let text = NSTextField(labelWithString: Self.displayText(for: entry, columnID: columnID))
+            let text = NSTextField(labelWithString: "")
             text.attributedStringValue = highlightedText(for: entry, columnID: columnID)
             text.lineBreakMode = .byTruncatingMiddle
             text.maximumNumberOfLines = 1
@@ -241,8 +249,7 @@ struct ResultsTableView: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard let table = notification.object as? NSTableView else { return }
-            lastSelection = selectedIDs(in: table)
-            viewModel.selection = lastSelection
+            viewModel.selection = selectedIDs(in: table)
             (table as? FSTableView)?.refreshPreview()
         }
 
@@ -253,23 +260,29 @@ struct ResultsTableView: NSViewRepresentable {
 
         private func highlightedText(for entry: Entry, columnID: String) -> NSAttributedString {
             let offline = !viewModel.isAvailable(entry)
-            let value = Self.displayText(for: entry, columnID: columnID) + (offline && columnID == "name" ? " (Offline)" : "")
+            let isPath = columnID == "path"
+            let (value, sourcePrefixLength, displayPrefixLength) = isPath
+                ? pathAliasSettings.presentation(for: entry.path)
+                : (Self.displayText(for: entry, columnID: columnID) + (offline && columnID == "name" ? " (Offline)" : ""), 0, 0)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingMiddle
             paragraph.alignment = columnID == "size" || columnID == "modified" ? .right : .left
             let result = NSMutableAttributedString(string: value, attributes: [.paragraphStyle: paragraph,
-                .foregroundColor: offline || columnID == "path" ? NSColor.secondaryLabelColor : NSColor.labelColor])
-            guard columnID == "name" || columnID == "path" else { return result }
-            for range in highlights.ranges(in: value, path: columnID == "path") {
-                result.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize), range: range)
+                .foregroundColor: offline || isPath ? NSColor.secondaryLabelColor : NSColor.labelColor])
+            guard columnID == "name" || isPath else { return result }
+            for range in highlights.ranges(in: isPath ? entry.path : value, path: isPath) {
+                let start = max(range.location, sourcePrefixLength)
+                let end = NSMaxRange(range)
+                guard end > start else { continue }
+                let displayRange = NSRange(location: start - sourcePrefixLength + displayPrefixLength, length: end - start)
+                result.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize), range: displayRange)
             }
             return result
         }
 
-        static func displayText(for entry: Entry, columnID: String) -> String {
+        private static func displayText(for entry: Entry, columnID: String) -> String {
             switch columnID {
             case "name": return entry.name
-            case "path": return entry.path
             case "size": return entry.isDirectory ? "" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
             case "kind": return entry.kind
             case "modified": return dateFormatter.string(from: entry.modified)
@@ -482,26 +495,40 @@ struct ResultsTableView: NSViewRepresentable {
                 syncingSortDescriptors = false
             }
 
-            if lastResults != viewModel.results || lastHighlightRequest != viewModel.displayedRequest || lastAvailabilityRevision != viewModel.locationAvailabilityRevision {
+            let pathAliases = pathAliasSettings.aliases
+            let request = viewModel.displayedRequest
+            if lastResults != viewModel.results || lastHighlightRequest != request
+                || lastAvailabilityRevision != viewModel.locationAvailabilityRevision || lastPathAliases != pathAliases {
+                let highlightsMatch = highlights.isCompatible(with: request)
+                let previousCount = lastResults.count
+                let currentCount = viewModel.results.count
+                let isPageAppend = viewModel.resultsAreCurrent && lastResultsGeneration == viewModel.resultsGeneration
+                    && previousCount > 0 && previousCount < currentCount && request.offset == previousCount
+                    && table.numberOfRows == previousCount && highlightsMatch
+                    && lastAvailabilityRevision == viewModel.locationAvailabilityRevision && lastPathAliases == pathAliases
                 lastAvailabilityRevision = viewModel.locationAvailabilityRevision
-                if !highlights.isCompatible(with: viewModel.displayedRequest) {
-                    highlights = SearchHighlights(request: viewModel.displayedRequest)
+                lastPathAliases = pathAliases
+                if !highlightsMatch {
+                    highlights = SearchHighlights(request: request)
                 }
-                lastHighlightRequest = viewModel.displayedRequest
+                lastHighlightRequest = request
                 let previouslySelected = viewModel.selection
                 lastResults = viewModel.results
-                table.reloadData()
-                var indexes = IndexSet()
-                for (index, entry) in viewModel.results.enumerated() where previouslySelected.contains(entry.id) {
-                    indexes.insert(index)
+                if isPageAppend {
+                    table.insertRows(at: IndexSet(integersIn: previousCount..<currentCount), withAnimation: [])
+                } else {
+                    table.reloadData()
+                    let indexes = selectionIndexes(for: previouslySelected)
+                    table.selectRowIndexes(indexes, byExtendingSelection: false)
+                    table.refreshPreview()
                 }
-                table.selectRowIndexes(indexes, byExtendingSelection: false)
-                lastSelection = selectedIDs(in: table)
-                table.refreshPreview()
             }
-            let desired = IndexSet(viewModel.results.indices.filter { viewModel.selection.contains(viewModel.results[$0].id) })
-            if table.selectedRowIndexes != desired {
-                table.selectRowIndexes(desired, byExtendingSelection: false)
+            if viewModel.resultsAreCurrent {
+                lastResultsGeneration = viewModel.resultsGeneration
+            }
+            let selection = viewModel.selection
+            if table.selectedRowIndexes.count != selection.count || selectedIDs(in: table) != selection {
+                table.selectRowIndexes(selectionIndexes(for: selection), byExtendingSelection: false)
             }
             if pendingFirstResultGeneration != nil {
                 DispatchQueue.main.async { [weak self, weak table] in
@@ -509,6 +536,15 @@ struct ResultsTableView: NSViewRepresentable {
                     self.selectFirstResultIfReady(in: table)
                 }
             }
+        }
+
+        private func selectionIndexes(for selection: Set<Int64>) -> IndexSet {
+            guard !selection.isEmpty else { return [] }
+            var indexes = IndexSet()
+            for (index, entry) in viewModel.results.enumerated() where selection.contains(entry.id) {
+                indexes.insert(index)
+            }
+            return indexes
         }
     }
 }
