@@ -221,32 +221,45 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
         (database.path as NSString).deletingLastPathComponent
     }
 
+    private var shouldOfferFullDiskAccess: Bool {
+        guard settings.indexingEnabled, !settings.prefersLimitedAccess else { return false }
+        if settings.needsLocationSetup { return true }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let protectedHomeFolders = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures"]
+            .map { home.appendingPathComponent($0).path }
+        return settings.roots.contains { path in
+            let root = Walk.normalizePath(path)
+            return IndexedVolume.contains(root, home.path)
+                || protectedHomeFolders.contains { IndexedVolume.contains($0, root) }
+        }
+    }
+
     public func checkLaunchAccess() {
         guard let accessCheck, launchAccessState == .unchecked || launchAccessState == .needsAccess else { return }
         launchAccessState = .checking
         accessCheckMessage = nil
         let db = database
         indexingQueue.async { [weak self] in
-            do {
-                let count = try db.count()
-                let status = count == 0 ? accessCheck() : .accessible
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+            let status = accessCheck()
+            let indexCount = Result { try db.count() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                switch indexCount {
+                case .success(let count):
                     self.indexedRows = count
                     self.hasLoadedIndexCount = true
-                    self.showsLaunchAccessPrompt = count == 0 && status == .denied
-                    self.launchAccessState = self.showsLaunchAccessPrompt ? .needsAccess : .ready
-                    if self.launchAccessState == .needsAccess {
-                        self.accessCheckMessage = "Protected file access is still restricted. If you enabled Everywhere, quit and reopen the app to apply the change."
-                    } else {
-                        self.startIfNeeded()
-                    }
-                }
-            } catch {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    self.indexCountError = nil
+                case .failure(let error):
                     self.indexCountError = "Could not read saved index: \(error)"
-                    self.showsLaunchAccessPrompt = false
+                }
+                if status == .accessible, self.settings.prefersLimitedAccess {
+                    self.settings.prefersLimitedAccess = false
+                }
+                self.showsLaunchAccessPrompt = status == .denied && self.shouldOfferFullDiskAccess
+                if self.showsLaunchAccessPrompt {
+                    self.accessCheckMessage = "Protected file access is still restricted. If you enabled Everywhere, quit and reopen the app to apply the change."
+                    self.launchAccessState = .needsAccess
+                } else {
                     self.launchAccessState = .ready
                     self.startIfNeeded()
                 }
@@ -256,6 +269,7 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
 
     public func continueWithLimitedAccess() {
         guard launchAccessState == .needsAccess else { return }
+        settings.prefersLimitedAccess = true
         showsLaunchAccessPrompt = false
         launchAccessState = .ready
         accessCheckMessage = nil
@@ -576,6 +590,7 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
         if preservingPause { control.pause() }
         activeControl = control
         isPaused = preservingPause
+        if rebuild && showsRebuildSuggestion { showsRebuildSuggestion = false }
         phase = rebuild ? .indexing : .reconciling
         preparationControl = control
         preparationRebuild = rebuild

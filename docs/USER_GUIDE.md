@@ -339,14 +339,18 @@ An empty saved location list stays empty; add a folder to resume indexing files.
 
 We recommend **Full Disk Access** for more complete results and fewer permission prompts,
 even when indexing only Home. Everywhere indexes filenames and metadata, not file contents.
-At launch, an empty or newly created index triggers a protected-file access check before
-indexing. If access is denied, a separate **Allow Full Disk Access** dialog appears before
-location setup. A populated index skips this check. The dialog offers **Check Again** and
-**Continue with Limited Access**; continuing dismisses it for this launch only.
+Everywhere checks access at launch, including when you have a saved index. If macOS
+denies access during initial setup or when indexing locations that include protected folders,
+the **Allow Full Disk Access** guide appears before indexing starts. Choose **Continue with
+Limited Access** to remember that choice. Once Everywhere detects access, the guide stays
+closed unless it detects access has been lost on a later launch.
 
-Use **Open Full Disk Access Settings** in this dialog or in **Settings → File Access** to open
-**System Settings → Privacy & Security → Full Disk Access**. Enable Everywhere; if it is
-missing, click **+** and add Everywhere from Applications. Quit and reopen the app afterward.
+You can reopen the guide from **Settings → File Access → Set Up Full Disk Access…**.
+Click **Open Full Disk Access Settings** to open **System Settings → Privacy & Security →
+Full Disk Access**. If Everywhere is missing, drag the app icon from the guide into the
+list, or click **+** and add Everywhere from Applications. Turn on Everywhere, and quit
+and reopen it if macOS asks. The launch guide checks access when you return from System
+Settings. You can also click **Check Again**.
 If you already scanned, choose **Reindex Accessible Files** in **Settings → File Access**
 when the current operation finishes. Started from a terminal, it is the terminal that needs
 the access instead. Without access, you can still search accessible files,
@@ -355,8 +359,8 @@ subject to macOS permissions, mounted volumes, and index exclusions.
 
 Without Full Disk Access, macOS asks once each for Desktop, Documents, Downloads, and
 Photos access, and once for **data from other apps** when the scan reads other
-applications' library containers. Each prompt appears once per decision; a past
-**Don't Allow** sticks and macOS will not ask again. To be asked again with Everywhere's
+applications' library containers. macOS may ask again after an update to an ad-hoc signed
+build. For the same build, a past **Don't Allow** sticks. To be asked again with Everywhere's
 explanation, quit Everywhere and reset the stale decision, for example
 `tccutil reset SystemPolicyDownloadsFolder app.everywhere.macos` (similarly for
 `SystemPolicyDesktopFolder`, `SystemPolicyDocumentsFolder`, and `Photos`). Full Disk
@@ -364,8 +368,8 @@ Access removes all of these prompts, including the other-apps one, which has no
 explanation string.
 
 When a scan finishes with items macOS kept unreadable while access is still denied, a
-notice below the results shows the skipped count and offers **Open Full Disk Access
-Settings**. Dismissing it hides the notice for the rest of the session.
+notice below the results shows the skipped count and offers **Set Up Full Disk Access…**.
+Dismissing it hides the notice for the rest of the session.
 
 Live updates and periodic reconciliations keep the index current, so a manual rebuild is
 rarely needed. To clear accumulated drift, Everywhere recommends a full rebuild once the

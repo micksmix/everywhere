@@ -18,26 +18,46 @@ final class FullDiskAccessTests: XCTestCase {
     }
 
     @MainActor
-    func testLaunchPromptOnlyForEmptyIndexWithDeniedAccess() async throws {
+    func testLaunchPromptForDeniedAccessWithFreshOrSavedIndex() async throws {
         for populated in [false, true] {
             for status in [FullDiskAccessStatus.accessible, .denied, .unknown] {
                 let fixture = try AccessFixture()
                 defer { fixture.cleanUp() }
-                fixture.settings.roots = []
-                fixture.settings.indexingEnabled = false
-                if populated { try TestTree(db: fixture.database).add(path: "/saved.txt") }
+                fixture.settings.startupDelay = 3600
+                if populated {
+                    fixture.settings.roots = ["/"]
+                    try TestTree(db: fixture.database).add(path: "/saved.txt")
+                }
+                let savedCount = try fixture.database.count()
                 let check = AccessProbe(status)
                 let service = IndexService(settings: fixture.settings, database: fixture.database, accessCheck: { check.check() })
                 defer { service.setIndexingEnabled(false) }
-                let checked = expectation(description: "Launch access resolved")
-                let subscription = service.$launchAccessState.filter { $0 == .ready || $0 == .needsAccess }.prefix(1).sink { _ in checked.fulfill() }
-                service.startIfNeeded()
-                await fulfillment(of: [checked], timeout: 5)
-                withExtendedLifetime(subscription) {}
-                XCTAssertEqual(service.showsLaunchAccessPrompt, !populated && status == .denied)
-                XCTAssertEqual(check.calls, populated ? 0 : 1)
-                XCTAssertEqual(service.phase, .idle)
+                await resolveLaunchAccess(service)
+                XCTAssertEqual(service.showsLaunchAccessPrompt, status == .denied)
+                XCTAssertEqual(check.calls, 1)
+                if status == .denied {
+                    XCTAssertEqual(service.phase, .idle)
+                    XCTAssertEqual(service.indexedRows, savedCount)
+                }
             }
+        }
+    }
+
+    @MainActor
+    func testLaunchProbeDoesNotPromptForNarrowOrDisabledIndexing() async throws {
+        for indexingEnabled in [false, true] {
+            let fixture = try AccessFixture()
+            defer { fixture.cleanUp() }
+            fixture.settings.indexingEnabled = indexingEnabled
+            fixture.settings.roots = [indexingEnabled ? fixture.directory.path : "/"]
+            try TestTree(db: fixture.database).add(path: "/saved.txt")
+            let check = AccessProbe(.denied)
+            let service = IndexService(settings: fixture.settings, database: fixture.database, accessCheck: { check.check() })
+            defer { service.setIndexingEnabled(false) }
+            await resolveLaunchAccess(service)
+            XCTAssertEqual(check.calls, 1)
+            XCTAssertFalse(service.showsLaunchAccessPrompt)
+            XCTAssertEqual(service.launchAccessState, .ready)
         }
     }
 
@@ -99,18 +119,12 @@ final class FullDiskAccessTests: XCTestCase {
         let check = AccessProbe(status)
         let service = IndexService(settings: fixture.settings, database: fixture.database, accessCheck: { check.check() })
         defer { service.setIndexingEnabled(false) }
-        service.startIfNeeded()
-        if status == .denied {
-            let denied = expectation(description: "Access denied at launch")
-            let promptSubscription = service.$launchAccessState.filter { $0 == .needsAccess }.prefix(1).sink { _ in denied.fulfill() }
-            await fulfillment(of: [denied], timeout: 5)
-            withExtendedLifetime(promptSubscription) {}
-            service.continueWithLimitedAccess()
-        }
         let finished = expectation(description: "Scan completes")
         let scanSubscription = service.$phase.dropFirst().filter { $0 == .idle }.prefix(1).sink { _ in finished.fulfill() }
+        service.startIfNeeded()
         await fulfillment(of: [finished], timeout: 10)
         withExtendedLifetime(scanSubscription) {}
+        XCTAssertFalse(service.showsLaunchAccessPrompt)
         XCTAssertGreaterThan(service.progressStats.skipped, 0)
         XCTAssertEqual(service.showsPrivacyHint, expectHint)
         XCTAssertEqual(check.calls, 2)
@@ -133,16 +147,13 @@ final class FullDiskAccessTests: XCTestCase {
         let root = fixture.directory.appendingPathComponent("files")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data().write(to: root.appendingPathComponent("example.txt"))
-        fixture.settings.roots = [root.path]
         fixture.settings.liveUpdates = false
         let check = AccessProbe(.denied)
         let service = IndexService(settings: fixture.settings, database: fixture.database, accessCheck: { check.check() })
         defer { service.setIndexingEnabled(false) }
-        let denied = expectation(description: "Access denied")
-        let subscription = service.$launchAccessState.filter { $0 == .needsAccess }.prefix(1).sink { _ in denied.fulfill() }
-        service.startIfNeeded()
-        await fulfillment(of: [denied], timeout: 5)
-        withExtendedLifetime(subscription) {}
+        await resolveLaunchAccess(service)
+        XCTAssertTrue(service.showsLaunchAccessPrompt)
+        fixture.settings.roots = [root.path]
         service.rebuild()
         service.setLive(true)
         XCTAssertEqual(service.phase, .idle)
@@ -157,6 +168,42 @@ final class FullDiskAccessTests: XCTestCase {
         service.startIfNeeded()
         service.checkLaunchAccess()
         XCTAssertEqual(check.calls, 1)
+    }
+
+    @MainActor
+    func testLimitedAccessChoicePersistsUntilAccessIsDetected() async throws {
+        let fixture = try AccessFixture()
+        defer { fixture.cleanUp() }
+        let check = AccessProbe(.denied)
+        let service = IndexService(settings: fixture.settings, database: fixture.database, accessCheck: { check.check() })
+        await resolveLaunchAccess(service)
+        XCTAssertTrue(service.showsLaunchAccessPrompt)
+        service.continueWithLimitedAccess()
+
+        let launches: [(status: FullDiskAccessStatus, showsPrompt: Bool, prefersLimitedAccess: Bool)] = [
+            (.denied, false, true),
+            (.unknown, false, true),
+            (.accessible, false, false),
+            (.denied, true, false)
+        ]
+        for (status, showsPrompt, prefersLimitedAccess) in launches {
+            check.setStatus(status)
+            let settings = IndexSettings(defaults: fixture.defaults)
+            let nextLaunch = IndexService(settings: settings, database: fixture.database, accessCheck: { check.check() })
+            await resolveLaunchAccess(nextLaunch)
+            XCTAssertEqual(nextLaunch.showsLaunchAccessPrompt, showsPrompt)
+            XCTAssertEqual(settings.prefersLimitedAccess, prefersLimitedAccess)
+        }
+        XCTAssertEqual(check.calls, 5)
+    }
+
+    @MainActor
+    private func resolveLaunchAccess(_ service: IndexService) async {
+        let checked = expectation(description: "Launch access resolved")
+        let subscription = service.$launchAccessState.filter { $0 == .ready || $0 == .needsAccess }.prefix(1).sink { _ in checked.fulfill() }
+        service.startIfNeeded()
+        await fulfillment(of: [checked], timeout: 5)
+        withExtendedLifetime(subscription) {}
     }
 }
 

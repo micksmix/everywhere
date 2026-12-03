@@ -453,7 +453,7 @@ struct SettingsView: View {
 
     private var fileAccessSection: some View {
         Section("File Access") {
-            FullDiskAccessView()
+            FullDiskAccessHelpButton()
             Button("Reindex Accessible Files") { indexService.rebuild() }
                 .disabled(settings.needsLocationSetup || !settings.indexingEnabled || indexService.isBusy)
         }

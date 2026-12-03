@@ -30,14 +30,16 @@ brew install --cask micksmix/tap/everywhere
 Update through **Everywhere → Check for Updates…** or Homebrew.
 The app is signed ad hoc and is not notarized. If macOS blocks the first launch,
 allow it in **System Settings → Privacy & Security → Open Anyway**.
+macOS may ask for file access again after an update to an ad-hoc build.
 
 ## Your first search
 
-1. Launch Everywhere and choose **Home folder**, **Entire Mac**, or specific
-   folders to index.
-2. For more complete results, grant **Full Disk Access** from **Settings → File
-   Access**, then quit and reopen Everywhere. If you've already indexed, use
-   **Reindex Accessible Files** in that pane.
+1. Launch Everywhere. If the **Allow Full Disk Access** guide appears, follow
+   it or choose **Continue with Limited Access**.
+2. Choose **Home folder**, **Entire Mac**, or specific folders to index. You can
+   reopen the access guide with **Settings → File Access → Set Up Full Disk
+   Access…**. If you've already indexed, use **Reindex Accessible Files** after
+   granting access and reopening Everywhere.
 3. Type a filename fragment. **Return** selects the first result; **↑/↓** moves
    through results. Press **Return** again to open, or **Space** for Quick Look.
 

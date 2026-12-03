@@ -620,6 +620,7 @@ final class IndexServiceTests: XCTestCase {
         let finished = expectation(description: "Rebuild finishes")
         let subscription = service.$phase.dropFirst().filter { $0 == .idle }.prefix(1).sink { _ in finished.fulfill() }
         service.rebuild()
+        XCTAssertFalse(service.showsRebuildSuggestion)
         await fulfillment(of: [finished], timeout: 30)
         withExtendedLifetime(subscription) {}
         XCTAssertNotNil(settings.lastFullRebuildDate)

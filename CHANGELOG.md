@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0
+
+- Add a Full Disk Access guide with a draggable Everywhere icon, an animated demo, and a shortcut to System Settings.
+- Check access at launch even with a saved index, recheck when returning from System Settings, and remember the choice to continue with limited access.
+- Fix the rebuild reminder to show a readable local date and dismiss it as soon as a rebuild starts.
+
 ## 1.15.0
 
 - Resize search result columns beyond the window width and scroll horizontally ([#6](https://github.com/micksmix/everywhere/issues/6)).

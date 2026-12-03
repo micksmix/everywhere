@@ -8,6 +8,7 @@ public final class IndexSettings: ObservableObject {
     private static let retiredPathsKey = "IndexRetiredLocationPaths"
     private static let exclusionsKey = "IndexExclusions"
     private static let liveKey = "IndexLiveUpdates"
+    private static let limitedAccessKey = "IndexContinueWithLimitedAccess"
     private static let builtInFoldersKey = "IndexBuiltInExcludedFolders"
     private static let builtInDirNamesKey = "IndexBuiltInExcludedDirectoryNames"
     private static let builtInVersionKey = "IndexBuiltInExcludedFoldersVersion"
@@ -89,6 +90,11 @@ public final class IndexSettings: ObservableObject {
     }
 
     private let defaults: UserDefaults
+
+    var prefersLimitedAccess: Bool {
+        get { defaults.bool(forKey: Self.limitedAccessKey) }
+        set { defaults.set(newValue, forKey: Self.limitedAccessKey) }
+    }
 
     @Published public private(set) var needsLocationSetup: Bool
 

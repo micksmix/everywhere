@@ -13,6 +13,12 @@ A dedicated Ed25519 signing key was generated in the development Mac's login
 Keychain under Sparkle's account `app.everywhere.macos`. Its public key is in
 `Info.plist` as `SUPublicEDKey`. The private key is not in the repository.
 This signature is separate from Apple's code signing; the app remains signed ad hoc.
+macOS uses the app's designated code-signing requirement to associate privacy grants
+with an updated app. With ad-hoc signing, that requirement is tied to each build, so
+users may have to grant access again after updating. Preserving grants across future
+releases requires Developer ID Application signing with a consistent Apple team and
+bundle ID. Users may need to grant access again when first moving to such a release.
+[Apple's code-signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
 
 Back up the private key securely and configure the GitHub Actions secret before
 pushing the first release tag with this integration. From the repository directory:

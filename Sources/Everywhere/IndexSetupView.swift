@@ -2,41 +2,8 @@ import SwiftUI
 import AppKit
 import EverywhereCore
 
-private func openFullDiskAccessSettings() -> Bool {
-    let urls = [
-        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-    ]
-    return urls.contains { address in
-        guard let url = URL(string: address) else { return false }
-        return NSWorkspace.shared.open(url)
-    }
-}
-
-struct FullDiskAccessView: View {
-    @State private var couldNotOpen = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Allow Full Disk Access for more complete search results and fewer permission prompts. Everywhere indexes filenames and metadata, including in protected folders; it doesn’t read file contents.")
-            Button("Open Full Disk Access Settings") {
-                couldNotOpen = !openFullDiskAccessSettings()
-            }
-            Text("Without it, macOS asks once each for Desktop, Documents, Downloads, Photos, and other apps’ data; Full Disk Access removes all of these prompts. In System Settings → Privacy & Security → Full Disk Access, enable Everywhere (use + to add Everywhere from Applications if missing), then quit and reopen Everywhere; if you already scanned, reindex in Settings → File Access. Started from a terminal, it is the terminal that needs the access instead.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if couldNotOpen {
-                Text("Couldn’t open System Settings. Open it from the Apple menu and follow the path above.")
-                    .foregroundStyle(.red)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 struct PrivacyHintView: View {
     @EnvironmentObject var indexService: IndexService
-    @State private var couldNotOpen = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -45,19 +12,12 @@ struct PrivacyHintView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Indexing skipped \(indexService.progressStats.skipped.formatted()) items that macOS kept unreadable.")
-                Text("Allow Full Disk Access in System Settings, then quit and reopen Everywhere and reindex in Settings → File Access. Started from a terminal, it is the terminal that needs the access instead.")
+                Text("After granting Full Disk Access and reopening Everywhere, choose Reindex Accessible Files in Settings → File Access.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if couldNotOpen {
-                    Text("Couldn’t open System Settings. Open it from the Apple menu and follow the path above.")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
             }
             Spacer()
-            Button("Open Full Disk Access Settings") {
-                couldNotOpen = !openFullDiskAccessSettings()
-            }
+            FullDiskAccessHelpButton()
             Button {
                 indexService.dismissPrivacyHint()
             } label: {
@@ -77,11 +37,13 @@ struct PrivacyHintView: View {
 struct RebuildSuggestionView: View {
     @EnvironmentObject var indexService: IndexService
 
-    private var ageText: String {
+    private var recommendation: Text {
         if let date = indexService.settings.lastFullRebuildDate {
-            return "This index was last fully rebuilt \(Text(date, style: .date).fontWeight(.medium))."
+            let rebuildDate = Text(date, format: .dateTime.year().month(.abbreviated).day())
+                .fontWeight(.medium)
+            return Text("This index was last fully rebuilt on \(rebuildDate). Rebuilding it now is recommended.")
         }
-        return "This index has never been fully rebuilt."
+        return Text("This index has never been fully rebuilt. Rebuilding it now is recommended.")
     }
 
     var body: some View {
@@ -90,7 +52,7 @@ struct RebuildSuggestionView: View {
                 .foregroundStyle(.blue)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(ageText) Rebuilding it now is recommended.")
+                recommendation
                 Text("Live updates keep results current, but a periodic rebuild clears dead entries and silent drift. Rebuilding takes a few minutes; you can keep searching meanwhile.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -177,36 +139,42 @@ struct IndexSetupView: View {
 
 struct LaunchAccessView: View {
     @EnvironmentObject var indexService: IndexService
-    @State private var hasRetried = false
+    @State private var isReturningFromSettings = false
+    @State private var showsCheckMessage = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if indexService.launchAccessState == .checking {
-                ProgressView("Checking file access…")
-            } else {
-                Text("Allow Full Disk Access")
-                    .font(.title2.bold())
-                Text("Your index is empty and macOS is restricting access to protected files.")
-                FullDiskAccessView()
-                if hasRetried, let message = indexService.accessCheckMessage {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            FullDiskAccessGuide {
+                isReturningFromSettings = true
+            }
+            if showsCheckMessage, let message = indexService.accessCheckMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Continue with Limited Access") {
+                    indexService.continueWithLimitedAccess()
                 }
-                HStack {
-                    Button("Continue with Limited Access") {
-                        indexService.continueWithLimitedAccess()
-                    }
-                    Spacer()
-                    Button("Check Again") {
-                        hasRetried = true
-                        indexService.checkLaunchAccess()
-                    }
-                    .keyboardShortcut(.defaultAction)
+                Spacer()
+                if indexService.launchAccessState == .checking {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Checking file access")
+                }
+                Button("Check Again") {
+                    showsCheckMessage = true
+                    indexService.checkLaunchAccess()
                 }
             }
+            .disabled(indexService.launchAccessState == .checking)
         }
         .padding(24)
-        .frame(width: 520)
+        .frame(width: 540)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard isReturningFromSettings else { return }
+            isReturningFromSettings = false
+            indexService.checkLaunchAccess()
+        }
     }
 }
