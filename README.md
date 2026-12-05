@@ -66,7 +66,8 @@ Click **?** beside the search field for tips, or read the
   index without starting a scan.
 - **Do more from the results.** Sort and resize columns, scroll wide results,
   shorten displayed paths with folder aliases, preview with Quick Look, open in
-  another app or Terminal, reveal in Finder, and copy files, names, or paths.
+  another app or Terminal, reveal in Finder, and copy files, names, or paths. Drag files or folders
+  into Finder or attach them to a message.
 - **Find files on disconnected drives.** Retain the last indexed metadata for
   removable and network volumes. Reconnect the drive to open or preview a file.
 - **Control the background work.** Choose folders and exclusions, pause or resume

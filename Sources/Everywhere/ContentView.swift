@@ -17,8 +17,10 @@ struct ContentView: View {
             Divider()
             ResultsTableView(pathAliasSettings: viewModel.pathAliasSettings)
                 .overlay {
-                    if !viewModel.searchText.isEmpty && viewModel.results.isEmpty && indexService.phase == .idle {
-                        emptyState
+                    if let error = viewModel.searchError {
+                        searchFailure(error)
+                    } else if viewModel.showsNoMatches {
+                        noMatches
                     }
                 }
             if indexService.showsPrivacyHint {
@@ -87,25 +89,52 @@ struct ContentView: View {
         .padding(.vertical, 8)
     }
 
-    private var emptyState: some View {
+    private var noMatches: some View {
         VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 42, weight: .light))
                 .foregroundStyle(.tertiary)
             Text("No Matches")
                 .font(.title3)
-            Text("Try different keywords.")
+            Text("Try another search or adjust your filters.")
                 .foregroundStyle(.secondary)
+            if viewModel.selectedScopeID != nil {
+                Button("Search All Locations") {
+                    viewModel.selectedScopeID = nil
+                    viewModel.focusSearch()
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func searchFailure(_ error: Error) -> some View {
+        VStack(spacing: 10) {
+            if case .invalidRegex = error as? DatabaseError {
+                Text("Invalid Regular Expression")
+                    .font(.title3)
+                Text("Edit the expression or turn off regex to use filename patterns such as *.pdf.")
+                    .foregroundStyle(.secondary)
+                Button("Turn Off Regex") {
+                    viewModel.useRegex = false
+                    viewModel.focusSearch()
+                }
+            } else {
+                Text("Search Failed")
+                    .font(.title3)
+                Text(error.localizedDescription)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding()
+        .frame(maxWidth: 460)
     }
 
     private var resultSummary: String {
         if viewModel.showsSearchIndicator { return "Searching…" }
-        if let error = viewModel.searchError {
-            return error
-        }
-        if viewModel.searchText.isEmpty && viewModel.selectedScopeID == nil {
+        if viewModel.searchError != nil { return "Search failed" }
+        if viewModel.isBrowsingEntireIndex {
             if let error = indexService.indexCountError { return error }
             if !indexService.hasLoadedIndexCount { return "Loading saved index…" }
             if indexService.indexedRows > 0 {

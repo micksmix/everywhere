@@ -41,6 +41,7 @@ struct ResultsTableView: NSViewRepresentable {
         table.rowHeight = 22
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.setAccessibilityLabel("Search results")
 
@@ -113,9 +114,7 @@ struct ResultsTableView: NSViewRepresentable {
             viewModel.focusResults = { [weak self] in self?.focusResults() }
             table.onCancelPendingSelection = { [weak self] in self?.pendingFirstResultGeneration = nil }
             table.onEnter = { [weak self] in
-                guard let self, self.pendingFirstResultGeneration == nil,
-                      self.lastResults == self.viewModel.results,
-                      self.lastHighlightRequest == self.viewModel.displayedRequest else { return }
+                guard let self, self.canUseDisplayedRows else { return }
                 self.viewModel.openSelection(requiringSelection: true)
             }
             table.onCopyFiles = { [weak self] in
@@ -136,10 +135,13 @@ struct ResultsTableView: NSViewRepresentable {
             }
         }
 
+        private var canUseDisplayedRows: Bool {
+            pendingFirstResultGeneration == nil && viewModel.resultsAreCurrent
+                && lastResults == viewModel.results && lastHighlightRequest == viewModel.displayedRequest
+        }
+
         private func clipboardEntries(includingClickedRow: Bool = false) -> [Entry] {
-            guard let table = tableView, pendingFirstResultGeneration == nil,
-                  viewModel.resultsAreCurrent, lastResults == viewModel.results,
-                  lastHighlightRequest == viewModel.displayedRequest else { return [] }
+            guard let table = tableView, canUseDisplayedRows else { return [] }
             if includingClickedRow, lastResults.indices.contains(table.clickedRow),
                !table.selectedRowIndexes.contains(table.clickedRow) {
                 return [lastResults[table.clickedRow]]
@@ -187,6 +189,13 @@ struct ResultsTableView: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int {
             viewModel.results.count
+        }
+
+        func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+            guard canUseDisplayedRows, lastResults.indices.contains(row) else { return nil }
+            let entry = lastResults[row]
+            guard viewModel.isAvailable(entry) else { return nil }
+            return NSURL(fileURLWithPath: entry.path, isDirectory: entry.isDirectory)
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

@@ -36,14 +36,16 @@ final class ScopedPathSearchTests: XCTestCase {
                     XCTAssertEqual(page.total, expected.count, request.text)
                 }
 
-                let rootRequest = SearchRequest(text: "^\(root)$", kind: .folders, matchPath: true,
-                                                useRegex: true, scope: scope)
-                XCTAssertEqual(try database.search(rootRequest, useMemory: useMemory).entries.map(\.path), [root])
+                for activeScope in [nil, scope] {
+                    let rootRequest = SearchRequest(text: "^\(root)$", kind: .folders, matchPath: true,
+                                                    useRegex: true, scope: activeScope)
+                    XCTAssertEqual(try database.search(rootRequest, useMemory: useMemory).entries.map(\.path), [root])
+                }
             }
         }
     }
 
-    func testScopedPathMatchingKeepsMissingAncestorsDistinctFromSlashRoot() throws {
+    func testPathMatchingKeepsMissingAncestorsDistinctFromSlashRoot() throws {
         try withDatabase { database in
             let tree = TestTree(db: database)
             let missing = try tree.add(path: "/Missing", isDir: true)
@@ -54,17 +56,43 @@ final class ScopedPathSearchTests: XCTestCase {
             try database.deleteIDs([missing])
 
             let scope = SearchScope(name: "Text", expression: "ext:txt")
-            let empty = SearchRequest(text: "^$", matchPath: true, useRegex: true, scope: scope)
-            let absolute = SearchRequest(text: "^/", matchPath: true, useRegex: true, scope: scope)
-            XCTAssertEqual(try database.search(empty).entries.map(\.name), ["first.txt", "second.txt", "third.txt"])
-            XCTAssertEqual(try database.search(absolute).entries.map(\.path), ["/valid.txt"])
+            func checkPaths(missing: [String], absolute: [String]) throws {
+                for activeScope in [nil, scope] {
+                    let empty = SearchRequest(text: "^$", kind: .files, matchPath: true, useRegex: true, scope: activeScope)
+                    let rooted = SearchRequest(text: "^/", kind: .files, matchPath: true, useRegex: true, scope: activeScope)
+                    XCTAssertEqual(try database.search(empty).entries.map(\.name), missing)
+                    XCTAssertEqual(try database.search(rooted).entries.map(\.path), absolute)
+                }
+            }
+            try checkPaths(missing: ["first.txt", "second.txt", "third.txt"], absolute: ["/valid.txt"])
 
             let root = try database.ensureRootRow(path: "/")
             try database.insert(rows: [IndexRow(id: missing, parent: root, name: "Restored",
                                                 isDir: true, size: 0, modified: 0)])
-            XCTAssertEqual(try database.search(empty).total, 0)
-            XCTAssertEqual(try database.search(absolute).entries.map(\.path),
-                           ["/Restored/first.txt", "/Restored/second.txt", "/Restored/Sub/third.txt", "/valid.txt"])
+            try checkPaths(missing: [], absolute: ["/Restored/first.txt", "/Restored/second.txt", "/Restored/Sub/third.txt", "/valid.txt"])
+        }
+    }
+
+    func testMixedPathAndFilenameTermsPreserveUnicodeGlobAndWordBoundaries() throws {
+        try withDatabase { database in
+            let tree = TestTree(db: database)
+            let readme = "/Café/ReadMe.txt"
+            let copy = "/Café/ReadMe-copy.txt"
+            let other = "/Other/README.txt"
+            for path in [readme, copy, other, "/Café/ReadMeMore.txt", "/Café/read\nme.txt"] {
+                try tree.add(path: path)
+            }
+            let scope = SearchScope(name: "Files", expression: "file:")
+            for activeScope in [nil, scope] {
+                let mixed = SearchRequest(text: "/CAFÉ/?eadm*.txt !*copy* !*more* | /other/* readme",
+                                          kind: .files, scope: activeScope)
+                XCTAssertEqual(Set(try database.search(mixed).entries.map(\.path)), [readme, other])
+                let words = SearchRequest(text: "/café/* readme", kind: .files, wholeWord: true, scope: activeScope)
+                XCTAssertEqual(Set(try database.search(words).entries.map(\.path)), [readme, copy])
+                var exactCase = mixed
+                exactCase.matchCase = true
+                XCTAssertEqual(try database.search(exactCase).total, 0)
+            }
         }
     }
 

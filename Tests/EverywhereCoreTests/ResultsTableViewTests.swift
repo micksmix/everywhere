@@ -97,6 +97,62 @@ final class ResultsTableViewTests: XCTestCase {
     }
 
     @MainActor
+    func testDraggingUsesCurrentAvailableFileAndFolderURLs() async throws {
+        let suite = "EverywhereDraggingTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try Database(path: directory.appendingPathComponent("index.sqlite").path)
+        let tree = TestTree(db: database)
+        let onlineFolder = directory.appendingPathComponent("drag-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: onlineFolder, withIntermediateDirectories: true)
+        let onlineFile = onlineFolder.appendingPathComponent("drag-100% résumé.txt")
+        try Data().write(to: onlineFile)
+        try tree.add(path: onlineFile.path)
+        let offlineRoot = directory.appendingPathComponent("offline", isDirectory: true)
+        let offlinePath = offlineRoot.appendingPathComponent("drag-offline.txt").path
+        try tree.add(path: offlinePath)
+
+        let settings = IndexSettings(defaults: defaults)
+        settings.indexingEnabled = false
+        settings.roots = [offlineRoot.path]
+        let service = IndexService(settings: settings, database: database)
+        let offline = expectation(description: "Disconnected location recognized")
+        let statusSubscription = service.$locationStatuses.filter {
+            $0.contains { $0.path == offlineRoot.path && !$0.isAvailable }
+        }.prefix(1).sink { _ in offline.fulfill() }
+        await fulfillment(of: [offline], timeout: 5)
+        statusSubscription.cancel()
+
+        let model = ContentViewModel(database: database, indexService: service, defaults: defaults)
+        try model.pathAliasSettings.save(PathAlias(directory: directory.path, alias: "Test"))
+        model.searchText = "drag-"
+        await waitForResults(3, in: model)
+        let coordinator = ResultsTableView.Coordinator(viewModel: model, pathAliasSettings: model.pathAliasSettings)
+        let (_, table) = ResultsTableView.makeScrollableTable()
+        table.dataSource = coordinator
+        coordinator.attach(table: table)
+        coordinator.sync(table: table)
+        let writers = model.results.indices.compactMap {
+            table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) ?? nil
+        }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(pasteboard.writeObjects(writers))
+        let urls = try XCTUnwrap(pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        XCTAssertEqual(urls, [onlineFile, onlineFolder])
+
+        model.searchText = "résumé"
+        XCTAssertNil(coordinator.tableView(table, pasteboardWriterForRow: 0))
+        await waitForResults(1, in: model)
+        XCTAssertNil(coordinator.tableView(table, pasteboardWriterForRow: 0))
+        coordinator.sync(table: table)
+        XCTAssertNotNil(coordinator.tableView(table, pasteboardWriterForRow: 0))
+        XCTAssertNil(coordinator.tableView(table, pasteboardWriterForRow: 1))
+    }
+
+    @MainActor
     private func waitForResults(_ count: Int, in model: ContentViewModel) async {
         let ready = expectation(description: "Loaded \(count) search results")
         let subscription = model.$results.filter { $0.count == count }.prefix(1).sink { _ in ready.fulfill() }

@@ -1,6 +1,6 @@
 # Search performance measurements
 
-Dated measurements from September–November 2026 on the development Mac using disposable synthetic indexes.
+Dated measurements from September–December 2026 on the development Mac using disposable synthetic indexes.
 Sections describe the implementation at the time of each measurement; the final section
 covers repeatable performance regressions, newly measured improvements, and open hotspots.
 No real user index was opened or modified. These are local measurements, not latency or
@@ -541,6 +541,25 @@ the query, snapshot, and display settings are unchanged. In an AppKit probe
 with 25 visible rows and five columns, the median table update for a supplied
 200-row append fell from 9.11 to 0.114 ms. Selection and scroll position were
 preserved. The benchmark fixtures were synthetic.
+
+## Full-path search, December 5, 2026
+
+Everywhere 1.17.0 prepares wildcard and whole-word matchers once per search.
+For queries that combine filename and path terms, it checks the filename first
+and only reconstructs a path when the remaining terms require it.
+
+| Search | 1.16.0 | 1.17.0 | Matches |
+| --- | ---: | ---: | ---: |
+| Wildcard path `/project-42/report-*.swift` | 404.10 ms | 16.52 ms | 100 |
+| Whole-word `project-42` with Match Path | 100.46 ms | 36.83 ms | 100 |
+| Filename and path `report-3 /project-42/rep*` | 91.74 ms | 12.89 ms | 11 |
+| Literal path `/project-42/report` | 90.99 ms | 15.22 ms | 100 |
+| Regex with Match Path (control) | 25.70 ms | 26.21 ms | 100 |
+
+A disposable optimized build searched a synthetic SQLite index of 50,000 files
+across 500 directories with a 200-row limit and the Files filter. Times are
+medians of five searches after one warm-up. These measurements cover the core
+search through result construction and exclude table rendering.
 
 ## Performance regression coverage — November 5, 2026
 

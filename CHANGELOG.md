@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.17.0
+
+- Speed up wildcard and whole-word path searches and fix exact path matching for indexed root folders.
+- Reduce the cost of folder-exclusion checks during indexing and live updates.
+- Drag files and folders from results into Finder and other apps.
+- Show search errors in the results area. Retry an invalid pattern with regex off, or expand an empty scoped search to all locations in one click.
+
 ## 1.16.0
 
 - Add a Full Disk Access guide with a draggable Everywhere icon, an animated demo, and a shortcut to System Settings.

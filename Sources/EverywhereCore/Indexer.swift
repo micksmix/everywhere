@@ -7,7 +7,10 @@ public struct IndexConfig: Sendable {
         didSet { compiledNamePatterns = Self.compile(namePatterns) }
     }
     private var compiledNamePatterns: [NSRegularExpression]
-    public var skipPathPrefixes: [String]
+    public var skipPathPrefixes: [String] {
+        didSet { skippedDescendantPrefixes = Self.descendantPrefixes(for: skipPathPrefixes) }
+    }
+    private var skippedDescendantPrefixes: [String]
     public var skipDirNames: [String]
     public var batchSize: Int
     public var useBulkReader: Bool
@@ -72,6 +75,7 @@ public struct IndexConfig: Sendable {
         self.namePatterns = namePatterns
         compiledNamePatterns = Self.compile(namePatterns)
         self.skipPathPrefixes = skipPathPrefixes
+        skippedDescendantPrefixes = Self.descendantPrefixes(for: skipPathPrefixes)
         self.skipDirNames = skipDirNames
         self.batchSize = batchSize
         self.useBulkReader = useBulkReader
@@ -99,13 +103,12 @@ public struct IndexConfig: Sendable {
         return exclusions.contains { lower.contains($0) }
     }
 
+    private static func descendantPrefixes(for folders: [String]) -> [String] {
+        folders.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+    }
+
     func ignoresPrefix(of path: String) -> Bool {
-        for prefix in skipPathPrefixes {
-            if path == prefix { return true }
-            let normalized = prefix.hasSuffix("/") ? prefix : prefix + "/"
-            if path.hasPrefix(normalized) { return true }
-        }
-        return false
+        skippedDescendantPrefixes.contains { path.hasPrefix($0) } || skipPathPrefixes.contains(path)
     }
 
     public func ignores(path: String) -> Bool {

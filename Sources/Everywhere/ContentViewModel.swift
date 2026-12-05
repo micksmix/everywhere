@@ -64,7 +64,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
             if wholeWord != oldValue { scheduleSearch() }
         }
     }
-    @Published private(set) var searchError: String?
+    @Published private(set) var searchError: Error?
     @Published private(set) var showsSearchIndicator = false
     @Published private(set) var sortKey: SortKey = .name
     @Published private(set) var sortAscending = true
@@ -169,6 +169,14 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
 
     private var isEmptySearch: Bool {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isBrowsingEntireIndex: Bool {
+        isEmptySearch && selectedScopeID == nil && kindFilter == .all && showHidden
+    }
+
+    var showsNoMatches: Bool {
+        resultsAreCurrent && results.isEmpty && !isBrowsingEntireIndex && indexService.phase == .idle
     }
 
     func apply(sortDescriptors: [NSSortDescriptor]) {
@@ -285,6 +293,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         if offset == 0 {
             resultsGeneration &+= 1
             resultsAreCurrent = false
+            if searchError != nil { searchError = nil }
         }
         let useMemory = AppPreferences.shared.keepSearchIndexInMemory
         cancelMemoryPreparation()
@@ -333,15 +342,11 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
                     self.selection = []
                     self.results = []
                     self.totalMatches = 0
-                    self.searchError = Self.errorText(error)
+                    self.searchError = error
                     self.finishSearch()
                 }
             }
         }
-    }
-
-    private static func errorText(_ error: Error) -> String {
-        (error as? DatabaseError)?.errorDescription ?? String(describing: error)
     }
 
     private func apply(_ result: SearchResult, append: Bool) {

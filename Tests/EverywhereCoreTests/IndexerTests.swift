@@ -125,6 +125,25 @@ final class IndexerTests: XCTestCase {
         XCTAssertFalse(config.ignores(name: "foo\n"))
     }
 
+    func testFolderExclusionPrefixesTrackChangesAndRespectPathBoundaries() {
+        var config = IndexConfig(roots: ["/"], skipPathPrefixes: ["/café", "/logs/"])
+        XCTAssertTrue(config.ignores(path: "/cafe\u{301}"))
+        XCTAssertTrue(config.ignores(path: "/cafe\u{301}/entry"))
+        XCTAssertFalse(config.ignores(path: "/café-other/entry"))
+        XCTAssertTrue(config.ignores(path: "/logs/"))
+        XCTAssertTrue(config.ignores(path: "/logs/archive/file"))
+        XCTAssertFalse(config.ignores(path: "/logs-old"))
+
+        config.skipPathPrefixes = ["/folder\u{600}"]
+        XCTAssertFalse(config.ignores(path: "/café/entry"))
+        XCTAssertTrue(config.ignores(path: "/folder\u{600}/file"))
+        config.skipPathPrefixes.append("/")
+        XCTAssertTrue(config.ignores(path: "/"))
+        XCTAssertTrue(config.ignores(path: "/other/file"))
+        config.skipPathPrefixes.removeAll()
+        XCTAssertFalse(config.ignores(path: "/folder\u{600}/file"))
+    }
+
     func testExcludedRootIsRemovedDuringReconciliation() throws {
         try FilesystemIndexer(db: database, config: config()).run()
         let filtered = IndexConfig(roots: [root.path], skipPathPrefixes: [root.path])

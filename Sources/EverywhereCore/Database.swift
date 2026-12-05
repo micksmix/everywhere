@@ -74,24 +74,6 @@ final class RegexBox: @unchecked Sendable {
     }
 }
 
-final class PatternCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var patterns: [String: NSRegularExpression] = [:]
-
-    func regex(for pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
-        let key = "\(options.rawValue)|\(pattern)"
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached = patterns[key] { return cached }
-        guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
-        if patterns.count > 200 {
-            patterns.removeAll()
-        }
-        patterns[key] = compiled
-        return compiled
-    }
-}
-
 public final class Database: @unchecked Sendable {
     public let path: String
 
@@ -1299,13 +1281,7 @@ public final class Database: @unchecked Sendable {
         if usesSQLRecent {
             return try recentItems(request, cte: cte, predicate: conditions.map { "(\($0))" }.joined(separator: " OR "))
         }
-        let matchers = query.groups.map { group in
-            group.terms.map { term -> (NameQuery, Bool, String?, Bool) in
-                let parsed = ParsedQuery(groups: [ParsedGroup(terms: [ParsedTerm(text: term.text, isNegated: false, isQuoted: term.isQuoted)])])
-                return (NameQuery(request, parsed: parsed), request.matchPath || term.hasPathSeparator,
-                        term.endsWithPathSeparator && !term.hasWildcards ? term.text : nil, term.isNegated)
-            }
-        }
+        let matchers = query.groups.map { scanTerms($0.terms, request: request) }
         let columns = conditions.enumerated().map { "(\($0.element)) AS g\($0.offset)" }.joined(separator: ", ")
         let allowed = conditions.indices.map { "g\($0)" }.joined(separator: " OR ")
         let sql = cte + "SELECT id, parent, name, is_dir, size, modified, \(columns) FROM entries WHERE name != '' AND (\(allowed))"
@@ -1314,20 +1290,7 @@ public final class Database: @unchecked Sendable {
             throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
         }
         defer { sqlite3_finalize(statement) }
-        var parentPrefixes: [Int64: String] = [:]
-        func fullPath(for row: BareRow) throws -> String {
-            if row.parent == 0 { return row.name }
-            let prefix: String
-            if let cached = parentPrefixes[row.parent] {
-                prefix = cached
-            } else {
-                prefix = try resolvePath(for: row.parent).map { $0 + "/" } ?? ""
-                if parentPrefixes.count == 4_096 { parentPrefixes.removeAll(keepingCapacity: true) }
-                parentPrefixes[row.parent] = prefix
-            }
-            return prefix.isEmpty ? "" : prefix + row.name
-        }
-
+        var paths = ScanPaths(resolveParent: resolvePath, cacheLimit: 4_096)
         var selected = makeSortedPage(request)
         while try stepSearch(statement) == SQLITE_ROW {
             let row = Self.bareRow(statement)
@@ -1335,25 +1298,16 @@ public final class Database: @unchecked Sendable {
                   request.kind != .files || !row.isDir, request.kind != .folders || row.isDir else { continue }
             var path: String?
             if usesRegex {
-                if request.matchPath { path = try fullPath(for: row) }
+                if request.matchPath { path = try paths.fullPath(for: row) }
                 guard regexBox.matches(request.matchPath ? path! : row.name) else { continue }
             }
             for (index, group) in query.groups.enumerated() {
                 guard sqlite3_column_int(statement, Int32(6 + index)) != 0,
                       group.filters.allSatisfy({ $0.matches(name: row.name, isDirectory: row.isDir, size: row.size, modified: row.modified) }) else { continue }
-                var matched = true
-                for (matcher, usesPath, prefix, negated) in matchers[index] {
-                    if usesPath && path == nil { path = try fullPath(for: row) }
-                    let target = usesPath ? path! : row.name
-                    let found: Bool
-                    if let prefix {
-                        found = request.matchCase ? target.hasPrefix(prefix) : target.lowercased().hasPrefix(prefix.lowercased())
-                    } else {
-                        found = matcher.matches(target)
-                    }
-                    if negated ? found : !found { matched = false; break }
+                if try matches(matchers[index], row: row, path: &path, paths: &paths) {
+                    try selected.append(row)
+                    break
                 }
-                if matched { try selected.append(row); break }
             }
         }
         return try result(for: &selected)
@@ -1841,64 +1795,55 @@ public final class Database: @unchecked Sendable {
         return best
     }
 
+    private struct ScanTerm {
+        let usesPath: Bool
+        let matches: (String) -> Bool
+    }
+
+    private func scanTerms(_ terms: [ParsedTerm], request: SearchRequest) -> [ScanTerm] {
+        terms.map { term in
+            if term.endsWithPathSeparator && !term.hasWildcards {
+                let prefix = request.matchCase ? term.text : term.text.lowercased()
+                return ScanTerm(usesPath: true) { path in
+                    let subject = request.matchCase ? path : path.lowercased()
+                    return subject.hasPrefix(prefix) != term.isNegated
+                }
+            }
+            let parsed = ParsedQuery(groups: [ParsedGroup(terms: [term])])
+            let matcher = NameQuery(request, parsed: parsed)
+            return ScanTerm(usesPath: request.matchPath || term.hasPathSeparator, matches: matcher.matches)
+        }.sorted { !$0.usesPath && $1.usesPath }
+    }
+
+    private func matches(_ terms: [ScanTerm], row: BareRow, path: inout String?, paths: inout ScanPaths) throws -> Bool {
+        for term in terms {
+            if term.usesPath && path == nil { path = try paths.fullPath(for: row) }
+            if !term.matches(term.usesPath ? path! : row.name) { return false }
+        }
+        return true
+    }
+
+    private struct ScanPaths {
+        let resolveParent: (Int64) throws -> String?
+        var cacheLimit = Int.max
+        var prefixes: [Int64: String] = [:]
+
+        mutating func fullPath(for row: BareRow) throws -> String {
+            if row.parent == 0 { return row.name }
+            let prefix: String
+            if let cached = prefixes[row.parent] {
+                prefix = cached
+            } else {
+                prefix = try resolveParent(row.parent).map { $0 + "/" } ?? ""
+                if prefixes.count == cacheLimit { prefixes.removeAll(keepingCapacity: true) }
+                prefixes[row.parent] = prefix
+            }
+            return prefix.isEmpty ? "" : prefix + row.name
+        }
+    }
+
     private func scanSearch(_ request: SearchRequest, useRegex: Bool) throws -> SearchResult {
-        let parsed = SearchQueryParser.parse(request.text)
-        let patternCache = PatternCache()
-        let matchCase = request.matchCase
-        let wholeWord = request.wholeWord
-
-        func termRegex(_ pattern: String, caseSensitive: Bool) -> NSRegularExpression? {
-            patternCache.regex(for: pattern, options: caseSensitive ? [] : [.caseInsensitive])
-        }
-
-        func termMatches(_ term: ParsedTerm, name: String, fullPath: String) -> Bool {
-            let usePath = request.matchPath || term.hasPathSeparator
-            if term.hasWildcards {
-                var pattern = "^"
-                for character in term.text {
-                    switch character {
-                    case "*": pattern += ".*"
-                    case "?": pattern += "."
-                    default: pattern += NSRegularExpression.escapedPattern(for: String(character))
-                    }
-                }
-                pattern += "$"
-                guard let regex = termRegex(pattern, caseSensitive: matchCase) else { return false }
-                let target = usePath ? fullPath : name
-                let range = NSRange(target.startIndex..., in: target)
-                return regex.firstMatch(in: target, options: [], range: range) != nil
-            }
-
-            if term.endsWithPathSeparator {
-                let prefix = matchCase ? term.text : term.text.lowercased()
-                let subject = matchCase ? fullPath : fullPath.lowercased()
-                return subject.hasPrefix(prefix)
-            }
-
-            let target = usePath ? fullPath : name
-
-            if wholeWord {
-                let escaped = NSRegularExpression.escapedPattern(for: term.text)
-                let pattern = "(?<![\\p{L}\\p{N}_])" + escaped + "(?![\\p{L}\\p{N}_])"
-                guard let regex = termRegex(pattern, caseSensitive: matchCase) else { return false }
-                let range = NSRange(target.startIndex..., in: target)
-                return regex.firstMatch(in: target, options: [], range: range) != nil
-            }
-
-            let needle = matchCase ? term.text : term.text.lowercased()
-            let subject = matchCase ? target : target.lowercased()
-            return subject.contains(needle)
-        }
-
-        func rowMatches(name: String, fullPath: String) -> Bool {
-            parsed.groups.contains { group in
-                group.terms.allSatisfy { term in
-                    let matched = termMatches(term, name: name, fullPath: fullPath)
-                    return term.isNegated ? !matched : matched
-                }
-            }
-        }
-
+        let groups = useRegex ? [] : SearchQueryParser.parse(request.text).groups.map { scanTerms($0.terms, request: request) }
         let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries WHERE name != '' ORDER BY id"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let prepared = statement else {
@@ -1906,18 +1851,8 @@ public final class Database: @unchecked Sendable {
         }
         defer { sqlite3_finalize(prepared) }
 
-        let needsPaths = request.matchPath || parsed.groups.contains { $0.terms.contains { $0.hasPathSeparator } }
-        var dirPaths: [Int64: String] = [:]
+        var paths = ScanPaths(resolveParent: resolvePath)
         var selected = makeSortedPage(request)
-
-        func dirPath(for id: Int64) throws -> String {
-            if id == 0 { return "" }
-            if let cached = dirPaths[id] { return cached }
-            let path = try resolvePath(for: id) ?? ""
-            dirPaths[id] = path
-            return path
-        }
-
         while try stepSearch(prepared) == SQLITE_ROW {
             let row = Self.bareRow(prepared)
             if !request.includeHidden && row.name.hasPrefix(".") { continue }
@@ -1928,11 +1863,12 @@ public final class Database: @unchecked Sendable {
             default: break
             }
 
-            let parentPath = needsPaths ? try dirPath(for: row.parent) : ""
-            let fullPath = parentPath.isEmpty ? "/" + row.name : parentPath + "/" + row.name
-
-            let matched = useRegex ? regexBox.matches(fullPath) : rowMatches(name: row.name, fullPath: fullPath)
-            guard matched else { continue }
+            if useRegex {
+                guard try regexBox.matches(paths.fullPath(for: row)) else { continue }
+            } else {
+                var path: String?
+                guard try groups.contains(where: { try matches($0, row: row, path: &path, paths: &paths) }) else { continue }
+            }
             try selected.append(row)
         }
         return try result(for: &selected)

@@ -97,7 +97,10 @@ Simple name searches match literal fragments anywhere in a name: `port` finds
 The table loads 200 results initially and adds pages as you scroll. The status bar shows
 loaded rows, the full match count, and request-to-publication time (excluding table drawing).
 While a slow search is running, the status bar shows **Searching…** in place of the previous
-counts. On opening, the empty-search view shows recently modified items, newest first,
+counts. **No Matches** appears after a search finishes. If an empty result is limited
+to a saved scope, click **Search All Locations** to repeat the query across the
+index with your other search options. On opening, the empty-search view shows
+recently modified items, newest first,
 with the **Date Modified** sort arrow. Click any column heading to sort all indexed
 items by that column; click again to reverse the order. Sorting respects the kind and
 hidden-file filters and applies across all pages. Clearing a query with **×**, or pressing
@@ -175,7 +178,8 @@ That example matches names such as `report-2026.pdf`. In regex mode, `^` and `$`
 the start and end, `\d{4}` matches four digits, and `\.` means a literal dot.
 Ordinary wildcard syntax such as `*.pdf` is not a valid substitute for a regex.
 The Word button does not add boundaries to a regex; express those in the pattern itself.
-Invalid expressions produce an error in the status bar.
+An invalid expression shows an error in the results area. Edit the expression or
+click **Turn Off Regex** to run the same text as a normal search.
 
 ## Filter by type, size, date, or folder
 
@@ -223,7 +227,7 @@ period after time passes.
 with `~/`; quote paths containing spaces. Match Case applies to folder lookup.
 The existing `/absolute/folder/` prefix form also benefits from tree-based lookup.
 Filters search only indexed entries and do not scan additional locations.
-Malformed recognized filters display an error in the status bar. Quote a whole token
+Malformed recognized filters display an error in the results area. Quote a whole token
 to search for literal text that resembles a filter, such as `"ext:pdf"`. Use
 `!"ext:pdf"` to exclude that literal text. For a negated kind filter, write `!folder:`
 or `!file:` as a separate term.
@@ -300,6 +304,7 @@ individual rows or **Shift-click** for a range.
 | Choose another app | Right-click a single result → **Open With** |
 | Open a directory in Terminal | **⌥⌘T**, or right-click → **Open in Terminal** |
 | Copy files for pasting into Finder | **⌘C** with results focused, or right-click → **Copy File** / **Copy Files** |
+| Copy to a Finder folder or attach to a message | Drag a result or a selection onto the destination |
 | Copy the full path | **⇧⌘C** with results focused, or right-click → **Copy Path** |
 | Copy just the filename | Right-click → **Copy Name** |
 
@@ -393,6 +398,7 @@ when a disk is unplugged or a share is offline, including through saved scopes.
 
 Offline rows are marked **(Offline)** and show their last indexed name, size, date,
 and path. **Copy Name** and **Copy Path** still work, including **⇧⌘C** in results.
+Dragging includes only items from available locations.
 Copy Files, opening, revealing, Get Info, Terminal, Open With, and previews wait until
 the location is available again, avoiding
 filesystem calls that could block on a disconnected share.

@@ -1,5 +1,17 @@
 # Live-update performance
 
+## Folder exclusion checks, December 5, 2026
+
+Checking 100,000 synthetic paths against nine excluded folders took **9.20 ms**
+in 1.17.0, down from **35.68 ms** in 1.16.0. Both versions excluded the same
+5,000 descendants and kept all 5,000 similarly named siblings. The indexer now
+prepares the folder prefixes when its configuration changes and reuses them
+during walks and reconciliation.
+
+These medians cover seven warm runs of the path check on Apple silicon with
+Swift 6.4.2 optimization enabled. Directory reads and database writes were
+outside the measurement.
+
 ## 2026-11-04: bounded scan CPU and stable recovery
 
 Measured on the same Mac16,5 using a disposable release-mode XCTest fixture before
