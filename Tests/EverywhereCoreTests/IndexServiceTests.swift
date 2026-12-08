@@ -637,6 +637,76 @@ final class IndexServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testOverdueRebuildRefreshesSearchAndContinuesLiveUpdates() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = directory.appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "EverywhereTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(directory.appendingPathComponent("db/index.sqlite").path, forKey: "IndexDatabasePath")
+        let settings = IndexSettings(defaults: defaults)
+        settings.roots = [root.path]
+        settings.startupDelay = 0
+        settings.noteFullRebuild(Date().addingTimeInterval(-IndexService.rebuildRecommendationInterval - 3600))
+        let db = try Database(path: settings.indexPath)
+        let oldFile = root.appendingPathComponent("outdated.txt")
+        try Data([1]).write(to: oldFile)
+        try FilesystemIndexer(db: db, config: IndexConfig(roots: [root.path])).run()
+        let service = IndexService(settings: settings, database: db)
+        defer { service.setIndexingEnabled(false) }
+
+        let startup = expectation(description: "Startup finishes and recommends rebuilding")
+        let startupSubscription = service.$showsRebuildSuggestion.filter { $0 }.prefix(1).sink { _ in startup.fulfill() }
+        service.startIfNeeded()
+        await fulfillment(of: [startup], timeout: 30)
+        XCTAssertTrue(service.live)
+        XCTAssertEqual(try db.search(SearchRequest(text: "outdated", wholeWord: true)).total, 1)
+
+        let replacement = root.appendingPathComponent("replacement.txt")
+        try FileManager.default.removeItem(at: oldFile)
+        try Data([2]).write(to: replacement)
+        let revisionBeforeRebuild = service.indexRevision
+        let rebuildStarted = Date()
+        let finalizing = expectation(description: "Rebuild finalizes the full-text index")
+        let finalizingSubscription = service.$phase.filter { $0 == .finalizing }.prefix(1).sink { _ in finalizing.fulfill() }
+        let rebuilt = expectation(description: "Rebuild returns to idle")
+        let rebuiltSubscription = service.$phase.dropFirst().filter { $0 == .idle }.prefix(1).sink { _ in rebuilt.fulfill() }
+        service.rebuild()
+        XCTAssertEqual(service.phase, .indexing)
+        XCTAssertFalse(service.showsRebuildSuggestion)
+        await fulfillment(of: [finalizing, rebuilt], timeout: 30, enforceOrder: true)
+
+        XCTAssertNil(service.lastError)
+        XCTAssertTrue(service.live)
+        XCTAssertGreaterThan(service.indexRevision, revisionBeforeRebuild)
+        let savedRebuildDate = try XCTUnwrap(IndexSettings(defaults: defaults).lastFullRebuildDate)
+        XCTAssertGreaterThanOrEqual(savedRebuildDate.timeIntervalSince(rebuildStarted), -0.001)
+        let checkpoint = try XCTUnwrap(IndexCheckpoint.load(databasePath: db.path))
+        XCTAssertGreaterThanOrEqual(checkpoint.scannedAt, rebuildStarted)
+        service.updateRebuildSuggestion()
+        XCTAssertFalse(service.showsRebuildSuggestion)
+        XCTAssertEqual(try db.search(SearchRequest(text: "outdated", wholeWord: true)).total, 0)
+        XCTAssertEqual(try db.search(SearchRequest(text: "replacement", wholeWord: true)).entries.map(\.path), [replacement.path])
+
+        let revisionAfterRebuild = service.indexRevision
+        let liveFile = root.appendingPathComponent("afterward.txt")
+        let liveQuery = SearchRequest(text: "afterward", wholeWord: true)
+        let liveUpdate = expectation(description: "A filesystem event refreshes the searchable index")
+        let liveSubscription = service.$indexRevision.dropFirst()
+            .filter { _ in (try? db.search(liveQuery).total) == 1 }
+            .prefix(1).sink { _ in liveUpdate.fulfill() }
+        try Data([3]).write(to: liveFile)
+        await fulfillment(of: [liveUpdate], timeout: 30)
+        XCTAssertGreaterThan(service.indexRevision, revisionAfterRebuild)
+        XCTAssertEqual(try db.search(liveQuery).entries.map(\.path), [liveFile.path])
+        XCTAssertTrue(service.live)
+        XCTAssertFalse(service.showsRebuildSuggestion)
+        withExtendedLifetime((startupSubscription, finalizingSubscription, rebuiltSubscription, liveSubscription)) {}
+    }
+
+    @MainActor
     func testRemovedBuiltInNameExclusionAppliesToRebuildAndEvents() throws {
         let suite = "EverywhereTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

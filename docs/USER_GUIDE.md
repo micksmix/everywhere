@@ -379,9 +379,9 @@ Dismissing it hides the notice for the rest of the session.
 Live updates and periodic reconciliations keep the index current, so a manual rebuild is
 rarely needed. To clear accumulated drift, Everywhere recommends a full rebuild once the
 last one is more than 30 days old: a notice below the results offers **Rebuild Index**,
-which also resets the recommendation. Dismissing the notice hides it for the session;
-**Rebuild Index** in Settings → File Access, the Search menu, or the status-bar menu has
-the same effect.
+and a successful rebuild resets the recommendation. Dismissing the notice hides it for
+the session. You can also start a rebuild from **Settings → Indexing → Maintenance**,
+the Search menu, or the menu-bar icon.
 
 macOS has no public Full Disk Access status API. Everywhere uses a read-only access probe
 without reading file contents. Missing probe files and ordinary filesystem permission
@@ -548,6 +548,11 @@ Wait for the current operation to finish if the control is disabled.
 
 A rebuild discards and reconstructs the search cache. It does not delete your files.
 Results can be incomplete until scanning and search-index preparation finish.
+If a folder times out during a rebuild or full check, Everywhere skips that folder
+and continues scanning. Run a full check or rebuild again when the folder is responsive.
+The current search refreshes automatically. If **Live Updates** is on, the **Live**
+indicator shows when monitoring resumes. If a rebuild or live update encounters a
+problem, check the message above the status bar or in **Settings… → Indexing → Maintenance**.
 Use a rebuild after changing locations or exclusions, granting access to protected
 folders, or investigating persistent missing/stale results.
 

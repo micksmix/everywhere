@@ -137,8 +137,9 @@ struct ContentView: View {
         if viewModel.isBrowsingEntireIndex {
             if let error = indexService.indexCountError { return error }
             if !indexService.hasLoadedIndexCount { return "Loading saved index…" }
-            if indexService.indexedRows > 0 {
-                return "\(indexService.indexedRows.formatted()) items indexed"
+            let count = viewModel.resultsAreCurrent ? viewModel.totalMatches : indexService.indexedRows
+            if count > 0 {
+                return "\(count.formatted()) items indexed"
             }
             return indexService.isBusy ? "Index not ready yet" : "No items indexed"
         }
@@ -180,6 +181,16 @@ struct ContentView: View {
     private var statusBar: some View {
         VStack(spacing: 0) {
             Divider()
+            if settings.indexingEnabled, let error = indexService.lastError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 5)
+            }
             HStack(spacing: 10) {
                 Text(resultSummary)
                     .foregroundStyle(viewModel.searchError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.red))

@@ -619,6 +619,7 @@ public final class FilesystemIndexer: IndexEngine {
 
 public final class Reconciler: IndexEngine {
     var readDirectory: (String, Bool, inout [DirectoryReader.Item]) -> Bool = DirectoryReader.read
+    var skipsDirectoryTimeouts = false
     public let skipUnchangedDirs: Bool
     public let scanKnownSubdirectories: Bool
 
@@ -738,6 +739,7 @@ public final class Reconciler: IndexEngine {
         catch { recordError(error); return }
         guard ok else {
             bump { $0.skipped += 1 }
+            if skipsDirectoryTimeouts && failure == ETIMEDOUT { return }
             var info = stat()
             let found = lstat(directory, &info) == 0
             let missing = !found && (errno == ENOENT || errno == ENOTDIR)

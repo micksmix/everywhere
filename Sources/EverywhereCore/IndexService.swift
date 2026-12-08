@@ -707,9 +707,9 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
                         try db.synchronizeIndexedRoots(roots: config.roots, previousRoots: config.roots, createMissingRoots: false)
                     }
                 } else {
-                    try Reconciler(db: db, config: config, roots: config.roots, skipUnchangedDirs: false).run(
-                        isCancelled: { !control.waitUntilRunning() }, progress: progress
-                    )
+                    let reconciler = Reconciler(db: db, config: config, roots: config.roots, skipUnchangedDirs: false)
+                    reconciler.skipsDirectoryTimeouts = true
+                    try reconciler.run(isCancelled: { !control.waitUntilRunning() }, progress: progress)
                 }
                 let count = try db.count()
                 DispatchQueue.main.async { [weak self] in

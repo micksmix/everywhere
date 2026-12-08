@@ -298,15 +298,58 @@ final class ReconcilerTests: XCTestCase {
     }
 
     func testFailedDirectoryReadPreservesIndexedChildren() throws {
-        for failure in [EIO, EACCES] {
+        for failure in [EIO, EACCES, ETIMEDOUT] {
             let reconciler = Reconciler(db: database, config: IndexConfig(roots: [root.path]),
                                         roots: [root.path], skipUnchangedDirs: false)
             reconciler.readDirectory = { _, _, _ in errno = failure; return false }
-            if failure == EIO { XCTAssertThrowsError(try reconciler.run()) }
-            else { try reconciler.run() }
+            if failure == EACCES {
+                try reconciler.run()
+            } else {
+                XCTAssertThrowsError(try reconciler.run()) { error in
+                    XCTAssertEqual((error as NSError).domain, NSPOSIXErrorDomain)
+                    XCTAssertEqual((error as NSError).code, Int(failure))
+                }
+            }
             XCTAssertEqual(try database.search(SearchRequest(text: "old.txt")).entries.count, 1)
             XCTAssertEqual(reconciler.snapshot.deleted, 0)
         }
+    }
+
+    func testTimedOutDirectoryReadPreservesChildrenAndContinuesScanning() throws {
+        let unavailable = root.appendingPathComponent("unavailable")
+        let healthy = root.appendingPathComponent("healthy/nested")
+        for directory in [unavailable, healthy] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let cached = unavailable.appendingPathComponent("cached.txt")
+        let stale = healthy.appendingPathComponent("stale.txt")
+        try Data([1]).write(to: cached)
+        try Data([2]).write(to: stale)
+        let config = IndexConfig(roots: [root.path])
+        try Reconciler(db: database, config: config, roots: config.roots, skipUnchangedDirs: false).run()
+        let cachedID = try XCTUnwrap(database.search(SearchRequest(text: "cached")).entries.first?.id)
+
+        try FileManager.default.removeItem(at: cached)
+        try FileManager.default.removeItem(at: stale)
+        let replacement = healthy.appendingPathComponent("replacement.txt")
+        try Data([3]).write(to: replacement)
+        let reconciler = Reconciler(db: database, config: config, roots: config.roots, skipUnchangedDirs: false)
+        reconciler.skipsDirectoryTimeouts = true
+        reconciler.readDirectory = { path, preferBulk, items in
+            if path == unavailable.path {
+                errno = ETIMEDOUT
+                return false
+            }
+            return DirectoryReader.read(path, preferBulk: preferBulk, out: &items)
+        }
+        try reconciler.run()
+        XCTAssertEqual(reconciler.snapshot.skipped, 1)
+        XCTAssertEqual(try database.search(SearchRequest(text: "cached")).entries.first?.id, cachedID)
+        XCTAssertEqual(try database.search(SearchRequest(text: "stale")).total, 0)
+        XCTAssertEqual(try database.search(SearchRequest(text: "replacement")).entries.map(\.path), [replacement.path])
+
+        try Reconciler(db: database, config: config, roots: config.roots, skipUnchangedDirs: false).run()
+        XCTAssertEqual(try database.search(SearchRequest(text: "cached")).total, 0)
     }
 
     func testFailedReadDeletesConfirmedMissingDirectory() throws {

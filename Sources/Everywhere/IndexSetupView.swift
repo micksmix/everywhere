@@ -53,7 +53,7 @@ struct RebuildSuggestionView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 recommendation
-                Text("Live updates keep results current, but a periodic rebuild clears dead entries and silent drift. Rebuilding takes a few minutes; you can keep searching meanwhile.")
+                Text("You can keep searching during a rebuild. Results may be incomplete until it finishes.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

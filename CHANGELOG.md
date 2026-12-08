@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.0
+
+- Finish index rebuilds and full checks when a folder times out, so a slow cloud folder no longer interrupts the scan.
+- Keep the indexed item count current with live changes and show indexing errors in the search window.
+
 ## 1.17.0
 
 - Speed up wildcard and whole-word path searches and fix exact path matching for indexed root folders.

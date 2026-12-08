@@ -72,7 +72,8 @@ Click **?** beside the search field for tips, or read the
   removable and network volumes. Reconnect the drive to open or preview a file.
 - **Control the background work.** Choose folders and exclusions, pause or resume
   scans, and search the saved index immediately. Live updates, startup catch-up,
-  and optional scheduled checks keep supported locations current.
+  and optional scheduled checks keep supported locations current. The search window
+  shows indexing progress and reports rebuild or monitoring problems.
 
 ![Everywhere in dark mode: a pinned Photos scope and the native context menu with Open, Show in Finder, Quick Look, and copy actions](<docs/file-actions-dark.png>)
 
