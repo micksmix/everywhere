@@ -4,6 +4,71 @@ import XCTest
 
 final class SearchFeedbackTests: XCTestCase {
     @MainActor
+    func testStructuredModeKeepsDraftsIndependentAndPagesOneSnapshot() async throws {
+        let suite = "EverywhereStructuredMode.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try Database(path: directory.appendingPathComponent("index.sqlite").path)
+        let tree = TestTree(db: database)
+        try tree.add(path: "/Typed.txt")
+        for n in 0..<210 { try tree.add(path: "/report-\(n).pdf", modified: Date().timeIntervalSince1970) }
+        let settings = IndexSettings(defaults: defaults)
+        settings.indexingEnabled = false
+        settings.roots = []
+        let service = IndexService(settings: settings, database: database)
+        let model = ContentViewModel(database: database, indexService: service, defaults: defaults)
+        XCTAssertFalse(model.isStructuredSearch)
+        model.searchText = "^Typed"
+        model.useRegex = true
+        model.matchCase = true
+        model.showHidden = false
+        await waitForCurrentResults(in: model)
+        XCTAssertEqual(model.results.map(\.name), ["Typed.txt"])
+        model.isStructuredSearch = true
+        XCTAssertTrue(model.isBrowsingEntireIndex)
+        model.structuredSearch.groups[0].rules[0].value = "REPORT"
+        model.structuredSearch.groups[0].rules.append(.init(attribute: .modified, operation: .withinLast, value: "1"))
+        model.structuredSearch.limit = "203"
+        model.rememberSearch()
+        XCTAssertNil(defaults.stringArray(forKey: "SearchHistory"))
+        await waitForCurrentResults(in: model)
+        XCTAssertEqual(model.results.count, 200)
+        XCTAssertEqual(model.totalMatches, 203)
+        XCTAssertFalse(model.displayedRequest.useRegex)
+        XCTAssertFalse(model.displayedRequest.matchCase)
+        let date = try XCTUnwrap(model.displayedRequest.referenceDate)
+        let more = expectation(description: "Last page of capped structured results")
+        let pages = model.$results.filter { $0.count == 203 }.prefix(1).sink { _ in more.fulfill() }
+        model.loadMoreResults(after: 199)
+        await fulfillment(of: [more], timeout: 5)
+        pages.cancel()
+        XCTAssertEqual(model.displayedRequest.referenceDate, date)
+        XCTAssertEqual(Set(model.results.map(\.id)).count, 203)
+        model.isStructuredSearch = false
+        await waitForCurrentResults(in: model)
+        XCTAssertEqual(model.results.map(\.name), ["Typed.txt"])
+        XCTAssertEqual(model.searchText, "^Typed")
+        XCTAssertTrue(model.useRegex && model.matchCase && !model.showHidden)
+        model.isStructuredSearch = true
+        XCTAssertEqual(model.structuredSearch.limit, "203")
+        model.structuredSearch.groups[0].rules[0].attribute = .tag
+        model.structuredSearch.groups[0].rules[0].value = "work"
+        let unavailable = expectation(description: "Optional metadata disabled")
+        let errors = model.$searchError.compactMap { $0 }.prefix(1).sink { _ in unavailable.fulfill() }
+        await fulfillment(of: [unavailable], timeout: 5)
+        errors.cancel()
+        XCTAssertTrue(model.searchError?.localizedDescription.contains("Settings") == true)
+        model.clearSearch()
+        await waitForCurrentResults(in: model)
+        XCTAssertNil(model.searchError)
+        XCTAssertTrue(model.isBrowsingEntireIndex)
+        XCTAssertEqual(model.searchText, "^Typed")
+        XCTAssertEqual(model.sortDescriptors.first?.key, "modified")
+    }
+
+    @MainActor
     func testEmptyResultsErrorsAndRecovery() async throws {
         let suite = "EverywhereSearchFeedback.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -350,6 +350,7 @@ final class FilenameIndex {
 
     func select(request: SearchRequest, cancellation: SearchCancellation?, filteredGroups: [FilterQuery.Group]? = nil,
                 folderFilters: [[FolderScope.Filter]] = [], parsedQuery: ParsedQuery? = nil,
+                structured: StructuredQuery? = nil,
                 pathIndex: () throws -> PathSortIndex) throws -> (rows: [(Row, String)], total: Int) {
         let parsed = filteredGroups.map { ParsedQuery(groups: $0.map { ParsedGroup(terms: $0.terms) }) } ?? parsedQuery ?? SearchQueryParser.parse(request.text)
         let nameGroups = parsed.groups.reduce(into: [ParsedGroup]()) { groups, group in
@@ -390,7 +391,7 @@ final class FilenameIndex {
         }
         if !identical, let filteredGroups {
             matches = try applyingFilters(matches, groups: filteredGroups, folderFilters: folderFilters, request: request,
-                                          namesAlreadyMatched: true, cancellation: cancellation)
+                                          namesAlreadyMatched: true, cancellation: cancellation, structured: structured)
         }
         let alreadySorted = scannedOrdering == ordering || (reuse && previousOrdering == ordering)
         let earlyPage = alreadySorted ? nil : try boundedPage(matches, request: request, ordering: ordering, cancellation: cancellation)
@@ -473,7 +474,8 @@ final class FilenameIndex {
 
     private func canReuseCandidates(for request: SearchRequest, filters: [[FilterQuery.Filter]]?) -> Bool {
         guard let previous = previousRequest else { return false }
-        return previousFilters == filters && previous.scope == request.scope && previous.kind == request.kind
+        return (previous.structured == nil) == (request.structured == nil) &&
+            previousFilters == filters && previous.scope == request.scope && previous.kind == request.kind
             && previous.includeHidden == request.includeHidden && previous.matchCase == request.matchCase
             && previous.wholeWord == request.wholeWord && previous.matchPath == request.matchPath
             && previous.useRegex == request.useRegex
@@ -515,13 +517,16 @@ final class FilenameIndex {
     }
 
     private func applyingFilters(_ matches: [UInt32], groups: [FilterQuery.Group], folderFilters: [[FolderScope.Filter]],
-                                 request: SearchRequest, namesAlreadyMatched: Bool, cancellation: SearchCancellation?) throws -> [UInt32] {
+                                 request: SearchRequest, namesAlreadyMatched: Bool, cancellation: SearchCancellation?,
+                                 structured: StructuredQuery?) throws -> [UInt32] {
         let matcher = RowFilterMatcher(groups: groups, folderFilters: folderFilters, request: request, namesAlreadyMatched: namesAlreadyMatched)
         var filtered: [UInt32] = []
         try names.withUnsafeBufferPointer { bytes in
             for (offset, index) in matches.enumerated() {
                 if offset % 256 == 0 { try cancellation?.check() }
-                if matcher.matches(rows[index], bytes: bytes) { filtered.append(index) }
+                let row = rows[index]
+                if row.parent == 0, let structured, !structured.matchesRootName(name(for: row)) { continue }
+                if matcher.matches(row, bytes: bytes) { filtered.append(index) }
             }
         }
         return filtered

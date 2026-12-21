@@ -58,7 +58,8 @@ final class TestTree {
     }
 
     @discardableResult
-    func add(path: String, isDir: Bool = false, size: Int64 = 0, modified: Double = 0) throws -> Int64 {
+    func add(path: String, isDir: Bool = false, size: Int64 = 0, modified: Double = 0,
+             metadata: IndexedMetadata = IndexedMetadata()) throws -> Int64 {
         if let cached = ids[path] { return cached }
         if path == rootPath {
             let id = try db.ensureRootRow(path: rootPath)
@@ -74,7 +75,9 @@ final class TestTree {
             parentID = try add(path: parentPath, isDir: true)
         }
         let id = db.nextID()
-        try db.insert(rows: [IndexRow(id: id, parent: parentID, name: name, isDir: isDir, size: isDir ? 0 : size, modified: modified)])
+        var row = IndexRow(id: id, parent: parentID, name: name, isDir: isDir, size: isDir ? 0 : size, modified: modified)
+        row.metadata = metadata
+        try db.insert(rows: [row])
         ids[path] = id
         return id
     }

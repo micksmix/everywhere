@@ -7,6 +7,7 @@ public struct Entry: Identifiable, Hashable, Sendable {
     public let isDirectory: Bool
     public let size: Int64
     public let modified: Date
+    var metadata = IndexedMetadata()
 
     public var kind: String {
         if isDirectory { return "Folder" }
@@ -31,6 +32,7 @@ public struct IndexRow: Sendable {
     public var isDir: Bool
     public var size: Int64
     public var modified: Double
+    var metadata = IndexedMetadata()
 
     public init(id: Int64, parent: Int64, name: String, isDir: Bool, size: Int64, modified: Double) {
         self.id = id
@@ -68,6 +70,8 @@ public struct SearchRequest: Equatable, Sendable {
     public var ascending: Bool
     public var sortEmptyResults: Bool
     public var scope: SearchScope?
+    public var structured: StructuredSearch?
+    public var referenceDate: Date?
     public var offset: Int
     public var limit: Int
 
@@ -83,7 +87,9 @@ public struct SearchRequest: Equatable, Sendable {
                 sortEmptyResults: Bool = false,
                 limit: Int = 10_000,
                 offset: Int = 0,
-                scope: SearchScope? = nil) {
+                scope: SearchScope? = nil,
+                structured: StructuredSearch? = nil,
+                referenceDate: Date? = nil) {
         self.text = text
         self.kind = kind
         self.includeHidden = includeHidden
@@ -95,6 +101,8 @@ public struct SearchRequest: Equatable, Sendable {
         self.ascending = ascending
         self.sortEmptyResults = sortEmptyResults
         self.scope = scope
+        self.structured = structured
+        self.referenceDate = referenceDate
         self.limit = limit
         self.offset = offset
     }

@@ -117,21 +117,25 @@ struct ResultsTableView: NSViewRepresentable {
                 guard let self, self.canUseDisplayedRows else { return }
                 self.viewModel.openSelection(requiringSelection: true)
             }
+            table.onMoveToTrash = { [weak self] in
+                guard let self, let window = self.tableView?.window else { return }
+                self.viewModel.confirmMoveToTrash(self.actionEntries(), in: window)
+            }
             table.onCopyFiles = { [weak self] in
                 guard let self else { return }
-                self.copyFiles(self.clipboardEntries())
+                self.copyFiles(self.actionEntries())
             }
             table.onCopyPaths = { [weak self] in
                 guard let self else { return }
-                self.viewModel.copyPath(self.clipboardEntries())
+                self.viewModel.copyPath(self.actionEntries())
             }
             table.canCopyFiles = { [weak self] in
                 guard let self else { return false }
-                let entries = self.clipboardEntries()
+                let entries = self.actionEntries()
                 return !entries.isEmpty && entries.allSatisfy { self.viewModel.isAvailable($0) }
             }
             table.canCopyPaths = { [weak self] in
-                !(self?.clipboardEntries().isEmpty ?? true)
+                !(self?.actionEntries().isEmpty ?? true)
             }
         }
 
@@ -140,7 +144,7 @@ struct ResultsTableView: NSViewRepresentable {
                 && lastResults == viewModel.results && lastHighlightRequest == viewModel.displayedRequest
         }
 
-        private func clipboardEntries(includingClickedRow: Bool = false) -> [Entry] {
+        private func actionEntries(includingClickedRow: Bool = false) -> [Entry] {
             guard let table = tableView, canUseDisplayedRows else { return [] }
             if includingClickedRow, lastResults.indices.contains(table.clickedRow),
                !table.selectedRowIndexes.contains(table.clickedRow) {
@@ -272,7 +276,7 @@ struct ResultsTableView: NSViewRepresentable {
             let isPath = columnID == "path"
             let (value, sourcePrefixLength, displayPrefixLength) = isPath
                 ? pathAliasSettings.presentation(for: entry.path)
-                : (Self.displayText(for: entry, columnID: columnID) + (offline && columnID == "name" ? " (Offline)" : ""), 0, 0)
+                : (displayText(for: entry, columnID: columnID) + (offline && columnID == "name" ? " (Offline)" : ""), 0, 0)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingMiddle
             paragraph.alignment = columnID == "size" || columnID == "modified" ? .right : .left
@@ -289,12 +293,14 @@ struct ResultsTableView: NSViewRepresentable {
             return result
         }
 
-        private static func displayText(for entry: Entry, columnID: String) -> String {
+        private func displayText(for entry: Entry, columnID: String) -> String {
             switch columnID {
             case "name": return entry.name
-            case "size": return entry.isDirectory ? "" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
+            case "size":
+                if entry.isDirectory && lastHighlightRequest.structured?.calculateFolderSizes != true { return "" }
+                return ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
             case "kind": return entry.kind
-            case "modified": return dateFormatter.string(from: entry.modified)
+            case "modified": return Self.dateFormatter.string(from: entry.modified)
             default: return ""
             }
         }
@@ -389,15 +395,25 @@ struct ResultsTableView: NSViewRepresentable {
             copyPath.target = self
             menu.addItem(copyPath)
 
+            menu.addItem(.separator())
+
+            let trash = NSMenuItem(title: "Move to Trash…", action: #selector(moveToTrashFromMenu(_:)), keyEquivalent: "\u{8}")
+            trash.keyEquivalentModifierMask = .command
+            trash.target = self
+            menu.addItem(trash)
+
             return menu
         }
 
         func menuNeedsUpdate(_ menu: NSMenu) {
             let entries = targetEntries()
             let available = entries.allSatisfy { viewModel.isAvailable($0) }
+            let targets = actionEntries(includingClickedRow: true)
             for item in menu.items {
-                if item.action == #selector(copyFilesFromMenu(_:)) {
-                    let targets = clipboardEntries(includingClickedRow: true)
+                if item.action == #selector(moveToTrashFromMenu(_:)) {
+                    item.isEnabled = viewModel.canMoveToTrash(targets)
+                    item.representedObject = item.isEnabled ? targets : nil
+                } else if item.action == #selector(copyFilesFromMenu(_:)) {
                     item.title = targets.count == 1 ? "Copy File" : "Copy Files"
                     item.isEnabled = !targets.isEmpty && targets.allSatisfy { viewModel.isAvailable($0) }
                 } else {
@@ -481,8 +497,15 @@ struct ResultsTableView: NSViewRepresentable {
             }
         }
 
+        @objc private func moveToTrashFromMenu(_ sender: NSMenuItem) {
+            guard let window = tableView?.window, canUseDisplayedRows,
+                  let targets = sender.representedObject as? [Entry],
+                  Set(targets).isSubset(of: lastResults) else { return }
+            viewModel.confirmMoveToTrash(targets, in: window)
+        }
+
         @objc private func copyFilesFromMenu(_ sender: Any?) {
-            copyFiles(clipboardEntries(includingClickedRow: true))
+            copyFiles(actionEntries(includingClickedRow: true))
         }
 
         @objc private func copyNameFromMenu(_ sender: Any?) {
@@ -609,6 +632,7 @@ final class FSTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDe
 
     var onEnter: (() -> Void)?
     var onCancelPendingSelection: (() -> Void)?
+    var onMoveToTrash: (() -> Void)?
     var onCopyFiles: (() -> Void)?
     var onCopyPaths: (() -> Void)?
     var canCopyFiles: (() -> Bool)?
@@ -629,9 +653,13 @@ final class FSTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDe
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder === self, event.charactersIgnoringModifiers?.lowercased() == "c" {
+        if window?.firstResponder === self {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if modifiers == [.command, .shift] {
+            if event.keyCode == 51 && modifiers == .command {
+                if !event.isARepeat { onMoveToTrash?() }
+                return true
+            }
+            if modifiers == [.command, .shift] && event.charactersIgnoringModifiers?.lowercased() == "c" {
                 copyPaths(nil)
                 return true
             }

@@ -110,20 +110,25 @@ struct SearchCommands: Commands {
 
             Divider()
 
-            Toggle("Match Path", isOn: $viewModel.matchPath)
-                .keyboardShortcut("p", modifiers: [.command, .option])
+            Toggle("Structured Search", isOn: $viewModel.isStructuredSearch)
 
-            Toggle("Use Regex", isOn: $viewModel.useRegex)
-                .keyboardShortcut("x", modifiers: [.command, .option])
+            Group {
+                Toggle("Match Path", isOn: $viewModel.matchPath)
+                    .keyboardShortcut("p", modifiers: [.command, .option])
 
-            Toggle("Match Case", isOn: $viewModel.matchCase)
-                .keyboardShortcut("c", modifiers: [.command, .option])
+                Toggle("Use Regex", isOn: $viewModel.useRegex)
+                    .keyboardShortcut("x", modifiers: [.command, .option])
 
-            Toggle("Match Whole Words", isOn: $viewModel.wholeWord)
-                .keyboardShortcut("w", modifiers: [.command, .option])
+                Toggle("Match Case", isOn: $viewModel.matchCase)
+                    .keyboardShortcut("c", modifiers: [.command, .option])
 
-            Toggle("Show Hidden Files", isOn: $viewModel.showHidden)
-                .keyboardShortcut("h", modifiers: [.command, .shift])
+                Toggle("Match Whole Words", isOn: $viewModel.wholeWord)
+                    .keyboardShortcut("w", modifiers: [.command, .option])
+
+                Toggle("Show Hidden Files", isOn: $viewModel.showHidden)
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+            }
+            .disabled(viewModel.isStructuredSearch)
 
             Divider()
 

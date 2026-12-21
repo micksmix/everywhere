@@ -14,6 +14,11 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             searchBar
+            if viewModel.isStructuredSearch {
+                StructuredSearchView(search: $viewModel.structuredSearch, focusToken: viewModel.focusToken) {
+                    viewModel.focusResults?()
+                }
+            }
             Divider()
             ResultsTableView(pathAliasSettings: viewModel.pathAliasSettings)
                 .overlay {
@@ -53,40 +58,79 @@ struct ContentView: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            SearchField(text: $viewModel.searchText, focusToken: viewModel.focusToken,
-                        onHistory: { viewModel.navigateHistory(backward: $0) },
-                        onEndEditing: { viewModel.rememberSearch() }) {
-                viewModel.rememberSearch()
-                viewModel.focusResults?()
-            }
-            .frame(minWidth: 160, idealWidth: 260, maxWidth: .infinity)
-            Picker("Search scope", selection: $viewModel.selectedScopeID) {
-                Text("All").tag(nil as UUID?)
-                ForEach(viewModel.scopes) { scope in
-                    Text((scope.isPinned ? "★ " : "") + scope.name).tag(Optional(scope.id))
+            ViewThatFits(in: .horizontal) {
+                Picker("Search mode", selection: $viewModel.isStructuredSearch) {
+                    Text("Search").tag(false)
+                    Text("Structured Search").tag(true)
                 }
-            }
-            .labelsHidden()
-            .frame(width: 135)
-            .help("Restrict results using a scope. Manage scopes in Settings → Search Scopes.")
-            .accessibilityLabel("Search scope")
-            searchModifiers
-            Picker("Filter", selection: $viewModel.kindFilter) {
-                Text("All").tag(KindFilter.all)
-                Text("Folders").tag(KindFilter.folders)
-                Text("Files").tag(KindFilter.files)
+                .fixedSize()
+                Picker("Search mode", selection: $viewModel.isStructuredSearch) {
+                    Image(systemName: "magnifyingglass").accessibilityLabel("Search").tag(false)
+                    Image(systemName: "list.bullet.rectangle").accessibilityLabel("Structured Search").tag(true)
+                }
+                .fixedSize()
             }
             .pickerStyle(.segmented)
-            .labelsHidden()
             .controlSize(.small)
-            .frame(width: 170)
-            .accessibilityLabel("Filter results")
-            SearchHelpButton()
+            .labelsHidden()
+            .help("Switch between Search and Structured Search")
+
+            if viewModel.isStructuredSearch {
+                scopePicker
+                Spacer(minLength: 0)
+                if viewModel.structuredSearch.groups.count > 1 {
+                    Picker("Match groups", selection: $viewModel.structuredSearch.match) {
+                        Text("All groups").tag(StructuredMatch.all)
+                        Text("Any group").tag(StructuredMatch.any)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .help("Match all groups (AND) or any group (OR).")
+                }
+                Button("Add Group") { viewModel.structuredSearch.groups.append(StructuredGroup()) }
+                StructuredSearchOptionsButton(search: $viewModel.structuredSearch)
+                Button("Clear") { viewModel.clearSearch() }
+                    .help("Clear criteria and reset options (⌘K)")
+            } else {
+                SearchField(text: $viewModel.searchText, focusToken: viewModel.focusToken,
+                            onHistory: { viewModel.navigateHistory(backward: $0) },
+                            onEndEditing: { viewModel.rememberSearch() }) {
+                    viewModel.rememberSearch()
+                    viewModel.focusResults?()
+                }
+                .frame(minWidth: 104, idealWidth: 260, maxWidth: .infinity)
+                scopePicker
+                searchModifiers
+                Picker("Filter", selection: $viewModel.kindFilter) {
+                    Text("All").tag(KindFilter.all)
+                    Text("Folders").tag(KindFilter.folders)
+                    Text("Files").tag(KindFilter.files)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 170)
+                .accessibilityLabel("Filter results")
+            }
+            SearchHelpButton(structured: viewModel.isStructuredSearch)
                 .frame(width: 24, height: 24)
                 .padding(.leading, 4)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private var scopePicker: some View {
+        Picker("Search scope", selection: $viewModel.selectedScopeID) {
+            Text("All").tag(nil as UUID?)
+            ForEach(viewModel.scopes) { scope in
+                Text((scope.isPinned ? "★ " : "") + scope.name).tag(Optional(scope.id))
+            }
+        }
+        .labelsHidden()
+        .frame(minWidth: 86, idealWidth: 135, maxWidth: 135)
+        .help("Restrict results using a scope. Manage scopes in Settings → Search Scopes.")
+        .accessibilityLabel("Search scope")
     }
 
     private var noMatches: some View {

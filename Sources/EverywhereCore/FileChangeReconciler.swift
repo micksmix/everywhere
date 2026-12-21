@@ -30,7 +30,7 @@ final class FileChangeReconciler: IndexEngine {
             let name = (path as NSString).lastPathComponent
             let row = try db.child(ofParent: parentID, name: name)
             bump { $0.scannedItems += 1 }
-            guard let info = Walk.lstatInfo(path) else {
+            guard let info = Walk.lstatInfo(path, name: name) else {
                 let error = errno
                 guard try config.validateLocation(at: parent) else { continue }
                 guard error == ENOENT || error == ENOTDIR else {
@@ -55,20 +55,22 @@ final class FileChangeReconciler: IndexEngine {
                 fallback[parent] = true
                 continue
             }
-            if row?.isDirectory == true {
+            if let row, row.isDirectory {
                 guard !config.protectsUnavailableDescendant(of: path) else { continue }
-                try db.deleteSubtree(id: row!.id)
+                try db.deleteSubtree(id: row.id)
                 bump { $0.deleted += 1 }
             }
-            let modified = floor(info.modified)
-            if row == nil || row!.isDirectory || row!.size != info.size
-                || row!.modified.timeIntervalSince1970 != modified {
-                try buffer.add(IndexRow(id: try row?.id ?? takeID(), parent: parentID, name: name,
-                                        isDir: false, size: info.size, modified: modified))
-                bump {
-                    $0.rows += 1
-                    $0.files += 1
-                }
+            let modified = Double(Int64(info.modified))
+            let metadata = IndexedMetadata(item: info, path: path, indexFinderMetadata: config.indexFinderMetadata)
+            if let row, !row.isDirectory, row.size == info.size,
+               row.modified.timeIntervalSince1970 == modified, row.metadata == metadata { continue }
+            var indexRow = IndexRow(id: try row?.id ?? takeID(), parent: parentID, name: name,
+                                    isDir: false, size: info.size, modified: modified)
+            indexRow.metadata = metadata
+            try buffer.add(indexRow)
+            bump {
+                $0.rows += 1
+                $0.files += 1
             }
         }
         if isCancelled() { return }

@@ -25,6 +25,11 @@ Sources/EverywhereCore/        library (no UI)
   SearchCancellation.swift     cooperative search cancellation and SQLite progress handler token
   Entry.swift                  Entry/IndexRow/SearchRequest/SearchResult/query builder
   SearchQueryParser.swift      query-language parser (| ! quotes, wildcard/slash flags)
+  StructuredSearch.swift       visual criteria, groups and search options
+  StructuredQuery.swift        structured rule compilation and matching
+  StructuredTextMatcher.swift  text, pattern and regex operators
+  StructuredDirectories.swift  indexed ancestor flags, depth and folder totals
+  IndexedMetadata.swift        creation dates, file flags and optional Finder metadata
   NameQuery.swift              compiled name matching, ASCII masks and globs, Unicode fallback
   FilterQuery.swift            extension/type, size/date, kind and folder-scope filters
   SearchHistory.swift          bounded query history and match-highlight ranges
@@ -40,6 +45,7 @@ Sources/Everywhere/            app (SwiftUI + AppKit)
   AppDelegate.swift            stable main-window registration, openWindow fallback, activation
   ContentView.swift            content search row/modifier toggles, status bar, empty state
   SearchField.swift            NSSearchField bridge, search focus and history navigation
+  StructuredSearchView.swift   visual criteria editor and shared options
   SearchHelp.swift             native help button, syntax tips, context-specific offline guide links
   HelpWindowController.swift  native offline Help window with WebKit, navigation and page search
   IndexingProgressView.swift   compact spinner, counts, Pause/Resume control
@@ -97,6 +103,10 @@ and re-measure both size and speed.
 5. **Upsert conflict target is `(parent, name)`** (UNIQUE index). Renames are handled as
    delete+insert by the Reconciler, not UPDATE.
 6. **Search engine routing** (`Database.search`):
+   - active Structured Search criteria → `filteredSearch` with compiled rules.
+     Required name and metadata filters can use the packed cache. More complex
+     conditions use indexed rows on the search connection. Empty builders retain
+     the normal empty-search route.
    - default empty text → `recentItems` (ORDER BY modified DESC, index-backed — do not make this sort).
      An explicit column click may sort empty results through `nameSearch` with an all-name
      query; opening and clearing the search retain the fast recent-items path.
@@ -211,8 +221,10 @@ and re-measure both size and speed.
   preferred now that FTS is name-only.
 - **`getattrlistbulk` buffer layout** (verified by hexdump, see `DirectoryReader.parseEntry`):
   `[u32 entryLength][attribute_set_t (5×u32, 20 bytes)][NAME attrref (u32 offset relative to
-  the attrref itself + u32 length)][u32 vtype][timespec crtime][timespec mtime][off_t size
-  (files only)]`. Attributes appear in ascending bit order; `ATTR_CMN_RETURNED_ATTRS` is
+  the attrref itself + u32 length)][u32 vtype][timespec crtime][timespec mtime]
+  [FinderInfo (32 bytes)][u32 access mask][u32 flags][off_t file size]`. The fields
+  after mtime are present according to the returned attribute masks.
+  Attributes appear in ascending bit order; `ATTR_CMN_RETURNED_ATTRS` is
   0x80000000 (last). `getattrlistbulk` returns **Int32**.
 - **NSStatusItem with both `action` and `menu`**: setting `menu` makes every click open the
   menu. For left-click-open/right-click-menu, leave `menu` nil and pop it manually

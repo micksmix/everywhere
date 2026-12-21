@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.19.0
+
+- Build visual queries in Structured Search with grouped filters, folder sizes, and optional indexing of Finder tags and last-opened dates ([#8](https://github.com/micksmix/everywhere/issues/8)).
+- Move one or more files to the Trash from search results with **⌘Delete** or the context menu. Everywhere always asks for confirmation.
+- Show results sooner when typing filename fragments or sorting the entire index by size.
+- Everywhere automatically rebuilds older indexes once to add creation dates and file attributes. Reconnect offline drives to include them.
+
 ## 1.18.0
 
 - Finish index rebuilds and full checks when a folder times out, so a slow cloud folder no longer interrupts the scan.

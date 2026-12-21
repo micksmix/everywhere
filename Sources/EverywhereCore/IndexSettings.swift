@@ -59,6 +59,10 @@ public final class IndexSettings: ObservableObject {
         didSet { defaults.set(indexingEnabled, forKey: "IndexingEnabled") }
     }
 
+    @Published public var indexFinderMetadata: Bool {
+        didSet { defaults.set(indexFinderMetadata, forKey: "IndexFinderMetadata") }
+    }
+
     @Published public var startupDelay: Double {
         didSet { defaults.set(startupDelay, forKey: "IndexStartupDelay") }
     }
@@ -204,6 +208,7 @@ public final class IndexSettings: ObservableObject {
         let initialIndexPath = defaults.string(forKey: "IndexDatabasePath") ?? Database.defaultPath()
         indexPath = initialIndexPath
         indexingEnabled = defaults.object(forKey: "IndexingEnabled") == nil || defaults.bool(forKey: "IndexingEnabled")
+        indexFinderMetadata = defaults.bool(forKey: "IndexFinderMetadata")
         startupDelay = defaults.object(forKey: "IndexStartupDelay") == nil ? 120 : defaults.double(forKey: "IndexStartupDelay")
         startupDelayUnit = DelayUnit(rawValue: defaults.string(forKey: "IndexStartupDelayUnit") ?? "") ?? .seconds
         fullCheckInterval = FullCheckInterval(rawValue: defaults.string(forKey: "IndexFullCheckInterval") ?? "") ?? .off

@@ -26,6 +26,9 @@ final class IndexCheckpointTests: XCTestCase {
         XCTAssertFalse(checkpoint.isValid(databasePath: path, config: config, now: now.addingTimeInterval(7 * 86400), volumes: [volume()]))
         XCTAssertFalse(checkpoint.isValid(databasePath: path, config: config, now: now.addingTimeInterval(-1), volumes: [volume()]))
         var changed = config
+        changed.indexFinderMetadata = true
+        XCTAssertFalse(checkpoint.isValid(databasePath: path, config: changed, now: now, volumes: [volume()]))
+        changed = config
         changed.exclusions = []
         XCTAssertFalse(checkpoint.isValid(databasePath: path, config: changed, now: now, volumes: [volume()]))
         changed = config

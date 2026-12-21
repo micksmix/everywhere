@@ -23,6 +23,7 @@ Choose **Everywhere → About Everywhere** for license information and the
 
 - [Open or return to Everywhere](#open-or-return-to-everywhere)
 - [Find a file or folder](#find-a-file-or-folder)
+- [Structured Search](#structured-search)
 - [Shorten paths with aliases](#shorten-paths-with-aliases)
 - [Use search modifiers](#use-search-modifiers)
 - [Search with patterns](#search-with-patterns)
@@ -110,6 +111,81 @@ Clearing a query with **×**, or pressing
 direction are used for typed searches; opening the app starts with recent items.
 
 Everywhere searches names and paths, not the text inside documents.
+
+## Structured Search
+
+Choose **Structured Search** above the results or use **Search → Structured Search**.
+In narrow windows, the magnifying glass selects **Search** and the list icon selects
+**Structured Search**. Everywhere opens in **Search**. You can switch back and
+forth during a session without losing your typed query or your criteria.
+Both modes use the selected search scope and the same results table.
+
+To find large PDF reports from the past week, keep **Match all** selected.
+
+1. Choose **Name → Contains** and enter `report`.
+2. Click **+** and choose **Kind → Is → PDF**.
+3. Click **+** again and choose **File Size → Is Greater Than**. Enter `5M`.
+4. Add **Last Modified Date → Is Within the Last**, enter `7`, and choose **days**.
+
+Results update as you edit. Click **?** on a row for input tips, **−** to remove a
+criterion, or **Clear** (**⌘K**) to reset the builder and its options. Empty text
+fields are ignored. Press **⌘F** to focus the first text field and **Return** from
+a text field to select the first result.
+
+**Match all** requires every criterion in a group. **Match any** accepts any one
+criterion. Click **Add Group** to combine groups. For example, create one group
+for PDF reports and a second for images whose names begin with `scan`. Use
+**Match all** within each group and **Any group** above them to see both sets.
+Choose **All groups** when every group must match.
+
+### Choose criteria
+
+| Attribute | How to use it |
+| --- | --- |
+| Name | **Contains** requires all space-separated fragments in any order. **Contains Phrase** keeps spaces together. **Contains Words** matches whole words. **Doesn’t Contain** excludes any listed fragment. |
+| Path | Match the full path including the filename, for example **Begins With** and `/Users/Lee/Documents/`. Display aliases have no effect. |
+| Folder Names | Match any one enclosing folder. **Is** and `Docs` match files anywhere below a folder named Docs. |
+| Tag | Match a Finder tag. **Is** and `In progress` match that complete tag. |
+| Extension | Enter `pdf` or `.pdf`. For multiple extensions use **Is Any Of** or **Is None Of** with `pdf, txt`. **Is Present** and **Is Missing** need no value. Extension rules apply to files. |
+| Kind | Choose a category or exclude it with **Is Not**. Categories use extensions and indexed file attributes. **Directory** includes packages, **Folder** excludes them, and **Package (Bundle)** selects them. |
+| File Size | Enter bytes or decimal units K, M, G, T, such as `1.5G`. KiB, MiB, GiB and TiB use powers of 1024. |
+| Last Modified Date, Created Date, Last Opened Date | Pick a day, today, yesterday, or a rolling interval in minutes through years. Absolute comparisons include the whole selected day in your local time zone. |
+
+For text attributes, separate **Any Of** values with commas or semicolons.
+**Matches Pattern** applies to the entire value, with `*` for any number of
+characters and `?` for one. The two RegEx operators accept regular expressions.
+Other text operators treat characters such as `!`, `|` and `*` literally.
+
+**Tag** and **Last Opened Date** require **Settings → Indexing → Index Finder tags
+and last opened dates**. This is off by default. Changing it rebuilds the index.
+Reading this metadata for each item can slow scans considerably, especially on
+network drives. Results use the most recently indexed values. macOS may have no
+last-opened date for an item. Items with unavailable metadata, including symlinks,
+cannot match those criteria.
+
+### Options for all groups
+
+Click **Options** to adjust the whole structured search.
+
+- **Case Sensitive** distinguishes `a` from `A`. **Diacritics Sensitive**
+  distinguishes `n` from `ñ`. By default, case is ignored and accents matter.
+- **Invisible Items**, **Package Contents**, and **Trashed Contents** can each
+  be included, excluded, or shown exclusively. Invisible items include dot names,
+  items marked hidden, and their descendants. Package contents are the items
+  inside a bundle. Trash searches cover indexed items under `.Trash` and
+  `.Trashes`. Built-in exclusions skip common Trash locations by default.
+  [Review exclusions](#exclude-specific-folders-and-name-patterns) and rebuild
+  if you want to include those locations.
+- **Limit Folder Depth** counts levels below a scope's selected folders, or
+  below each indexed root without a folder scope. Enter `0` for direct children
+  or `1` to include one more level.
+- **Limit Amount** caps the results in the selected sort order. Leave either
+  limit blank for no limit.
+- **Calculate Folder Sizes** adds up the sizes of all indexed files below each
+  folder, including files that do not match the other criteria. The total appears
+  in the Size column and applies to size comparisons and sorting. Excluded and
+  unindexed files are absent from the total. Checking depth and calculating
+  folder sizes can take longer on large indexes.
 
 ## Shorten paths with aliases
 
@@ -309,6 +385,7 @@ individual rows or **Shift-click** for a range.
 | Copy to a Finder folder or attach to a message | Drag a result or a selection onto the destination |
 | Copy the full path | **⇧⌘C** with results focused, or right-click → **Copy Path** |
 | Copy just the filename | Right-click → **Copy Name** |
+| Move one or more files to the Trash | **⌘Delete** with results focused, or right-click → **Move to Trash…** |
 
 Open in Terminal uses Terminal.app by default. In **Settings → Terminal**,
 click **Choose Application…** to select another terminal. The choice is saved and applies
@@ -320,6 +397,16 @@ Return in the results list, using **⌘O**, or choosing **Open** in the context 
 **Open** and **Cancel** buttons. Check **Don’t Ask Again** to open immediately from now
 on; the same choice is available as **Settings → General → Opening Files → Ask before
 opening files**, where you can turn the confirmation back on.
+
+**Move to Trash…** always asks for confirmation, even if you turned off the prompt
+for opening files. Right-click a selected file to act on the whole selection.
+Right-click an unselected file to act on that file alone. Review the full paths,
+then choose **Move to Trash** or **Cancel**. The shortcut requires a selection.
+Folders, offline items, and files already in the Trash are excluded from this action.
+Select only available files to enable it.
+
+If a file can’t be moved, Everywhere lists it and the reason. To restore a file,
+open the Trash in Finder and drag the file back to its folder.
 
 File copying writes separate native file URLs, including for multiple selections; it
 requires an explicit selection and available locations. **⌘C** while editing the search
@@ -401,7 +488,7 @@ when a disk is unplugged or a share is offline, including through saved scopes.
 Offline rows are marked **(Offline)** and show their last indexed name, size, date,
 and path. **Copy Name** and **Copy Path** still work, including **⇧⌘C** in results.
 Dragging includes only items from available locations.
-Copy Files, opening, revealing, Get Info, Terminal, Open With, and previews wait until
+Copy Files, Move to Trash, opening, revealing, Get Info, Terminal, Open With, and previews wait until
 the location is available again, avoiding
 filesystem calls that could block on a disconnected share.
 
@@ -626,6 +713,7 @@ or mount the volume. Rebuild if needed.
 | **⌥⌘T** | Open selection's directory in Terminal |
 | **⌘C** (results) | Copy selected files for Finder Paste; in the search field, copy selected text |
 | **⇧⌘C** (results) | Copy selected paths, separated by newlines |
+| **⌘Delete** (results) | Review the selected files and confirm moving them to the Trash |
 | **⌥⌘C** | Toggle Match Case |
 | **⌥⌘W** | Toggle Match Whole Words |
 | **⌥⌘P** | Toggle Match Path |
@@ -683,6 +771,9 @@ The search window displays the Everywhere icon in its title bar.
 
 ### Deleted files
 
+Everywhere updates the index for files you move to the Trash from results even
+with live updates off. If a scan is paused, the index update waits for it to resume.
+
 With live updates enabled, filesystem events trigger reconciliation that removes deleted
 files and deleted folders’ descendants from search results. Changes made while the app
 is closed are caught up during startup indexing after the configured delay. While
@@ -727,9 +818,10 @@ recently modified items, also loaded in pages. If the index changes between page
 the search restarts at its first page so rows from different snapshots are not mixed.
 
 SQLite FTS omits unused token-count records while preserving phrase searches.
-The current filename-cache and search-filter improvements do not change the database
-schema or require rebuilding a current index. Indexes using a schema older than
-version 4 are replaced on launch; your files are unaffected.
+Structured Search uses index format 5 for creation dates, file attributes, and
+optional Finder metadata. Everywhere replaces older indexes on launch and
+rebuilds them when indexing is enabled. Your files are unaffected. Reconnect
+offline volumes to include them in the new index.
 
 ### Fast sorting and memory usage
 

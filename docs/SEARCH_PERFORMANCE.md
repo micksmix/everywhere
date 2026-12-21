@@ -697,6 +697,27 @@ Reversing the sort after that preparation returned the largest 200 items
 in 5.8 ms, down from 822.5 ms. Without ascending Name order, full preparation
 still uses comparison sorting.
 
+## Structured Search metadata, December 20, 2026
+
+An isolated local fixture contained 100 directories with 500 one-byte PDF files
+each and a named root (50,101 rows). Each build used five fresh SQLite indexes,
+the bulk reader and final FTS preparation, with optional Finder metadata off.
+The harness compiled EverywhereCore with Swift optimization and measured these
+medians on the same machine and files.
+
+| Measure | Format 4 | Format 5 |
+| --- | ---: | ---: |
+| Bulk indexing, including FTS | 382 ms | 395 ms |
+| Closed database | 6,045,696 bytes | 6,455,296 bytes |
+| Prepare memory index and Name order | 46.7 ms | 46.2 ms |
+| Cached typed name and extension search | 0.55 ms | 0.55 ms |
+
+For each build the search timing uses the median of the middle timings from
+20 distinct queries such as `report-7- ext:pdf`, returning 50 rows. This checks
+the default search workflow after adding creation dates and file flags. The
+numbers exclude UI work. They do not measure network volumes, Finder tag and
+last-opened metadata collection, or the cost of calculating folder sizes.
+
 ## Performance regression coverage — November 5, 2026
 
 Run the small committed regression suites with:

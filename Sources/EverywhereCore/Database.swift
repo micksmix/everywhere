@@ -100,7 +100,7 @@ public final class Database: @unchecked Sendable {
     private let regexBox = RegexBox()
     private var nextIDValue: Int64 = 1
 
-    static let schemaVersion: Int32 = 4
+    static let schemaVersion: Int32 = 5
 
     private static let tableSQL = """
     CREATE TABLE IF NOT EXISTS entries (
@@ -109,7 +109,11 @@ public final class Database: @unchecked Sendable {
         name TEXT NOT NULL,
         is_dir INTEGER NOT NULL DEFAULT 0,
         size INTEGER NOT NULL DEFAULT 0,
-        modified INTEGER NOT NULL DEFAULT 0
+        modified INTEGER NOT NULL DEFAULT 0,
+        created INTEGER,
+        flags INTEGER NOT NULL DEFAULT 0,
+        tags TEXT,
+        last_opened INTEGER
     );
     CREATE UNIQUE INDEX IF NOT EXISTS entries_parent_name ON entries(parent, name);
     CREATE INDEX IF NOT EXISTS entries_size ON entries(size);
@@ -138,25 +142,33 @@ public final class Database: @unchecked Sendable {
     """
 
     private static let fastInsertSQL = """
-    INSERT INTO entries (id, parent, name, is_dir, size, modified)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    INSERT INTO entries (id, parent, name, is_dir, size, modified, created, flags, tags, last_opened)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
     """
 
     private static let upsertSQL = """
-    INSERT INTO entries (id, parent, name, is_dir, size, modified)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    \(fastInsertSQL)
     ON CONFLICT(parent, name) DO UPDATE SET
         id = excluded.id,
         is_dir = excluded.is_dir,
         size = excluded.size,
-        modified = excluded.modified
+        modified = excluded.modified,
+        created = excluded.created,
+        flags = excluded.flags,
+        tags = excluded.tags,
+        last_opened = excluded.last_opened
     WHERE entries.id != excluded.id
         OR entries.is_dir != excluded.is_dir
         OR entries.size != excluded.size
         OR entries.modified != excluded.modified
+        OR entries.created IS NOT excluded.created
+        OR entries.flags != excluded.flags
+        OR entries.tags IS NOT excluded.tags
+        OR entries.last_opened IS NOT excluded.last_opened
     """
 
-    private static let childLookupSQL = "SELECT id, '', name, is_dir, size, modified FROM entries WHERE parent = ?1 AND name = ?2"
+    private static let childrenSQL = "SELECT id, '', name, is_dir, size, modified, created, flags, tags, last_opened FROM entries WHERE parent = ?1"
+    private static let childLookupSQL = childrenSQL + " AND name = ?2"
 
     public init(path: String) throws {
         try Self.removeOutdatedDatabase(at: path)
@@ -282,7 +294,7 @@ public final class Database: @unchecked Sendable {
         }
         sqlite3_finalize(statement)
         statement = nil
-        guard sqlite3_prepare_v2(handle, "SELECT id, parent, name, is_dir, size, modified FROM entries LIMIT 0", -1, &statement, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(handle, childrenSQL + " LIMIT 0", -1, &statement, nil) == SQLITE_OK else {
             throw DatabaseError.open("The selected file is not an Everywhere index.")
         }
     }
@@ -317,6 +329,22 @@ public final class Database: @unchecked Sendable {
             .replacingOccurrences(of: "_", with: "\\_")
     }
 
+    private static func metadata(from statement: OpaquePointer, at start: Int32) -> IndexedMetadata {
+        var metadata = IndexedMetadata()
+        if sqlite3_column_type(statement, start) != SQLITE_NULL {
+            metadata.created = sqlite3_column_int64(statement, start)
+        }
+        metadata.flags = sqlite3_column_int(statement, start + 1)
+        if let text = sqlite3_column_text(statement, start + 2) {
+            let data = Data(bytes: text, count: Int(sqlite3_column_bytes(statement, start + 2)))
+            metadata.tags = data.isEmpty ? [] : try? JSONDecoder().decode([String].self, from: data)
+        }
+        if sqlite3_column_type(statement, start + 3) != SQLITE_NULL {
+            metadata.lastOpened = sqlite3_column_int64(statement, start + 3)
+        }
+        return metadata
+    }
+
     private static func entry(from statement: OpaquePointer) -> Entry {
         let id = sqlite3_column_int64(statement, 0)
         let path = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
@@ -324,7 +352,7 @@ public final class Database: @unchecked Sendable {
         let isDir = sqlite3_column_int(statement, 3) != 0
         let size = sqlite3_column_int64(statement, 4)
         let modified = sqlite3_column_int64(statement, 5)
-        return Entry(
+        var entry = Entry(
             id: id,
             path: path,
             name: name,
@@ -332,6 +360,8 @@ public final class Database: @unchecked Sendable {
             size: size,
             modified: Date(timeIntervalSince1970: Double(modified))
         )
+        entry.metadata = metadata(from: statement, at: 6)
+        return entry
     }
 
     var entryChangeGeneration: UInt64 {
@@ -370,6 +400,10 @@ public final class Database: @unchecked Sendable {
     }
 
     public func ensureRootRow(path: String) throws -> Int64 {
+        try ensureRootRow(path: path, metadata: IndexedMetadata(), modified: Date().timeIntervalSince1970)
+    }
+
+    func ensureRootRow(path: String, metadata: IndexedMetadata, modified: Double) throws -> Int64 {
         let trimmed = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
         let name = trimmed == "/" ? "" : trimmed
 
@@ -387,8 +421,9 @@ public final class Database: @unchecked Sendable {
         }
 
         let id = nextID()
-        let now = Int64(Date().timeIntervalSince1970)
-        try insert(rows: [IndexRow(id: id, parent: 0, name: name, isDir: true, size: 0, modified: Double(now))])
+        var row = IndexRow(id: id, parent: 0, name: name, isDir: true, size: 0, modified: modified)
+        row.metadata = metadata
+        try insert(rows: [row])
         return id
     }
 
@@ -461,7 +496,7 @@ public final class Database: @unchecked Sendable {
     }
 
     private func indexedChildren(parent: Int64) throws -> [Entry] {
-        let sql = "SELECT id, '', name, is_dir, size, modified FROM entries WHERE parent = ?1"
+        let sql = Self.childrenSQL
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(writer, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw DatabaseError.sql(Self.errorMessage(writer), sql: sql)
@@ -744,6 +779,13 @@ public final class Database: @unchecked Sendable {
                 sqlite3_bind_int(statement, 4, row.isDir ? 1 : 0)
                 sqlite3_bind_int64(statement, 5, row.size)
                 sqlite3_bind_int64(statement, 6, Int64(row.modified))
+                if let created = row.metadata.created { sqlite3_bind_int64(statement, 7, created) }
+                sqlite3_bind_int(statement, 8, row.metadata.flags)
+                if let tags = row.metadata.tags {
+                    let text = tags.isEmpty ? "" : String(decoding: try JSONEncoder().encode(tags), as: UTF8.self)
+                    Self.bindText(statement, 9, text)
+                }
+                if let opened = row.metadata.lastOpened { sqlite3_bind_int64(statement, 10, opened) }
                 guard sqlite3_step(statement) == SQLITE_DONE else {
                     throw DatabaseError.sql(Self.errorMessage(writer), sql: Self.upsertSQL)
                 }
@@ -823,7 +865,7 @@ public final class Database: @unchecked Sendable {
     }
 
     public func children(ofParent parent: Int64) throws -> [Entry] {
-        let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries WHERE parent = ?1"
+        let sql = Self.childrenSQL
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(reader, sql, -1, &statement, nil) == SQLITE_OK, let prepared = statement else {
             throw DatabaseError.sql(Self.errorMessage(reader), sql: sql)
@@ -831,15 +873,12 @@ public final class Database: @unchecked Sendable {
         defer { sqlite3_finalize(prepared) }
         sqlite3_bind_int64(prepared, 1, parent)
         var entries: [Entry] = []
-        while sqlite3_step(prepared) == SQLITE_ROW {
-            let id = sqlite3_column_int64(prepared, 0)
-            let name = sqlite3_column_text(prepared, 2).map { String(cString: $0) } ?? ""
-            let isDir = sqlite3_column_int(prepared, 3) != 0
-            let size = sqlite3_column_int64(prepared, 4)
-            let modified = sqlite3_column_int64(prepared, 5)
-            entries.append(Entry(id: id, path: "", name: name, isDirectory: isDir, size: size, modified: Date(timeIntervalSince1970: Double(modified))))
+        while true {
+            let status = sqlite3_step(prepared)
+            if status == SQLITE_DONE { return entries }
+            guard status == SQLITE_ROW else { throw DatabaseError.sql(Self.errorMessage(reader), sql: sql) }
+            entries.append(Self.entry(from: prepared))
         }
-        return entries
     }
 
     public func clear(preservingSubtreesAt paths: [String], roots: [String]) throws {
@@ -979,6 +1018,21 @@ public final class Database: @unchecked Sendable {
             memoryWriterVersion = nil
         }
         let started = CFAbsoluteTimeGetCurrent()
+        var request = request
+        var structured: StructuredQuery?
+        if let search = request.structured {
+            request.text = ""
+            request.useRegex = false
+            request.matchPath = false
+            request.wholeWord = false
+            request.matchCase = search.caseSensitive
+            if !search.isEmpty {
+                structured = try StructuredQuery(search, now: request.referenceDate ?? Date())
+                if let limit = structured?.limit {
+                    request.limit = min(request.limit, max(1, limit - max(0, request.offset)))
+                }
+            }
+        }
         let useRegex = request.useRegex && !request.text.isEmpty
         if useRegex {
             try regexBox.set(pattern: request.text, caseSensitive: request.matchCase)
@@ -990,6 +1044,8 @@ public final class Database: @unchecked Sendable {
             try memoryRows?.prepareSort(key: request.sortKey, ascending: request.ascending, cancellation: cancellation,
                                         pathIndex: { try self.pathSortIndex() })
             result = SearchResult(entries: [], total: 0, elapsedMS: 0)
+        } else if let structured {
+            result = try filteredSearch(request, useMemory: useMemory, structured: structured)
         } else if let scope = request.scope, !scope.isUnrestricted {
             var scopedRequest = request
             if request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !request.sortEmptyResults {
@@ -1030,6 +1086,10 @@ public final class Database: @unchecked Sendable {
         try cancellation.check()
         let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1000
         var completed = SearchResult(entries: result.entries, total: result.total, elapsedMS: elapsed)
+        if let limit = structured?.limit {
+            completed.total = min(completed.total, limit)
+            if request.offset >= limit { completed.entries = [] }
+        }
         completed.snapshotVersion = snapshotVersion
         completed.cacheStatistics = memoryRows?.statistics ?? SearchCacheStatistics()
         completed.cacheStatistics.fullLoads = memoryFullLoads
@@ -1164,10 +1224,12 @@ public final class Database: @unchecked Sendable {
         }
     }
 
-    private func filteredSearch(_ request: SearchRequest, useMemory: Bool) throws -> SearchResult {
+    private func filteredSearch(_ request: SearchRequest, useMemory: Bool, structured: StructuredQuery? = nil) throws -> SearchResult {
         let usesRegex = request.useRegex && !request.text.isEmpty
-        let query = try FilterQuery(usesRegex ? "" : request.text, scope: request.scope)
-        let usesSQLRecent = request.scope != nil && !request.sortEmptyResults &&
+        let query = try FilterQuery(usesRegex ? "" : request.text, scope: request.scope, now: request.referenceDate ?? Date(),
+                                    structured: structured?.required)
+        let scan = structured?.requiresScan == true ? structured : nil
+        let usesSQLRecent = structured == nil && request.scope != nil && !request.sortEmptyResults &&
             request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             query.groups.allSatisfy { group in
                 group.terms.isEmpty && !group.filters.contains { filter in
@@ -1175,7 +1237,7 @@ public final class Database: @unchecked Sendable {
                     return false
                 }
             }
-        if useMemory, !usesSQLRecent, !request.matchPath,
+        if useMemory, scan == nil, !usesSQLRecent, !request.matchPath,
            !query.groups.contains(where: { $0.terms.contains(where: { $0.hasPathSeparator }) }) {
             try refreshMemoryIndex()
             guard let memoryRows else { return SearchResult(entries: [], total: 0, elapsedMS: 0) }
@@ -1209,7 +1271,7 @@ public final class Database: @unchecked Sendable {
                                                      pathIndex: { try self.pathSortIndex() }, matchesRegex: regexBox.matches)
             } else {
                 selected = try memoryRows.select(request: request, cancellation: searchCancellation, filteredGroups: query.groups,
-                                                folderFilters: folderFilters, pathIndex: { try self.pathSortIndex() })
+                                                folderFilters: folderFilters, structured: structured, pathIndex: { try self.pathSortIndex() })
             }
             let paths = try materializePaths(ids: selected.rows.map { $0.0.id })
             let entries = selected.rows.map { row, name in
@@ -1287,7 +1349,9 @@ public final class Database: @unchecked Sendable {
         let matchers = query.groups.map { scanTerms($0.terms, request: request) }
         let columns = conditions.enumerated().map { "(\($0.element)) AS g\($0.offset)" }.joined(separator: ", ")
         let allowed = conditions.indices.map { "g\($0)" }.joined(separator: " OR ")
-        let sql = cte + "SELECT id, parent, name, is_dir, size, modified, \(columns) FROM entries WHERE name != '' AND (\(allowed))"
+        let directories = try structuredDirectories(for: scan, request: request)
+        let metadataColumns = scan.map { ", created, flags, " + ($0.needsTags ? "tags" : "NULL") + ", last_opened" } ?? ""
+        let sql = cte + "SELECT id, parent, name, is_dir, size, modified, \(columns)\(metadataColumns) FROM entries WHERE name != '' AND (\(allowed))"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
@@ -1297,6 +1361,7 @@ public final class Database: @unchecked Sendable {
         var selected = makeSortedPage(request)
         while try stepSearch(statement) == SQLITE_ROW {
             let row = Self.bareRow(statement)
+            if row.parent == 0, let structured, !structured.matchesRootName(row.name) { continue }
             guard request.includeHidden || !row.name.hasPrefix("."),
                   request.kind != .files || !row.isDir, request.kind != .folders || row.isDir else { continue }
             var path: String?
@@ -1308,12 +1373,63 @@ public final class Database: @unchecked Sendable {
                 guard sqlite3_column_int(statement, Int32(6 + index)) != 0,
                       group.filters.allSatisfy({ $0.matches(name: row.name, isDirectory: row.isDir, size: row.size, modified: row.modified) }) else { continue }
                 if try matches(matchers[index], row: row, path: &path, paths: &paths) {
-                    try selected.append(row)
+                    var candidate = row
+                    if let scan {
+                        if candidate.isDir && scan.search.calculateFolderSizes {
+                            candidate.size = directories.size(of: row.id)
+                        }
+                        if scan.needsPath && path == nil { path = try paths.fullPath(for: row) }
+                        let name = row.parent == 0 ? (row.name as NSString).lastPathComponent : row.name
+                        let item = StructuredQuery.Item(id: row.id, name: name, isDirectory: row.isDir,
+                                                        size: candidate.size, modified: row.modified,
+                                                        metadata: Self.metadata(from: statement, at: Int32(6 + query.groups.count)),
+                                                        path: path ?? "")
+                        guard scan.matches(item, parent: row.parent, directories: directories) else { break }
+                    }
+                    try selected.append(candidate)
                     break
                 }
             }
         }
         return try result(for: &selected)
+    }
+
+    private func structuredDirectories(for scan: StructuredQuery?, request: SearchRequest) throws -> StructuredDirectories {
+        var directories = StructuredDirectories()
+        guard let scan, scan.needsDirectories else { return directories }
+        var scopeFolders = Set<Int64>()
+        if scan.maxDepth != nil {
+            for path in request.scope?.folders ?? [] {
+                scopeFolders.formUnion(try scopeRoots(path: path, recursive: true, matchCase: request.matchCase).folders)
+            }
+        }
+        let sql = "SELECT id, parent, name, flags FROM entries WHERE is_dir = 1"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
+        }
+        defer { sqlite3_finalize(statement) }
+        while try stepSearch(statement) == SQLITE_ROW {
+            let parent = sqlite3_column_int64(statement, 1)
+            let name = String(cString: sqlite3_column_text(statement, 2))
+            let metadata = IndexedMetadata(flags: sqlite3_column_int(statement, 3))
+            let package = scan.search.packageContents != .include && StructuredKind.isPackage(name, metadata: metadata)
+            directories.add(id: sqlite3_column_int64(statement, 0), parent: parent, name: name, hidden: metadata.isHidden,
+                            package: package, scopePaths: request.scope?.folders ?? [], matchCase: request.matchCase)
+        }
+        if scan.search.calculateFolderSizes {
+            let sizes = "SELECT parent, size FROM entries WHERE is_dir = 0"
+            var totals: OpaquePointer?
+            guard sqlite3_prepare_v2(searchReader, sizes, -1, &totals, nil) == SQLITE_OK, let totals else {
+                throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sizes)
+            }
+            defer { sqlite3_finalize(totals) }
+            while try stepSearch(totals) == SQLITE_ROW {
+                directories.addSize(sqlite3_column_int64(totals, 1), to: sqlite3_column_int64(totals, 0))
+            }
+        }
+        try directories.prepare(scopeFolders: scopeFolders, cancellation: searchCancellation)
+        return directories
     }
 
     private func rangeSQL(_ range: FilterQuery.NumericRange, column: String) -> String {

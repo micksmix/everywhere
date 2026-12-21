@@ -60,6 +60,17 @@ running. The shortcut is customizable, and launch at login is optional.
 Click **?** beside the search field for tips, or read the
 [search guide](<docs/USER_GUIDE.md#find-a-file-or-folder>).
 
+### Build a search visually
+
+**Search** is the default. Choose [**Structured Search**](docs/USER_GUIDE.md#structured-search)
+to combine criteria without typing a query. Try **Name → Contains → report**, click
+**+**, then choose **Kind → Is → PDF**. Choose **Match any** to find items that
+meet either rule. Switch back to **Search** to return to your typed query.
+
+This version rebuilds older indexes once for creation dates and file attributes.
+Finder tags and last-opened dates are optional in **Settings → Indexing** and
+can make indexing slower.
+
 ## Built for your workflow
 
 - **Search your way.** Filename fragments, wildcards, regex, boolean queries, and
@@ -70,7 +81,8 @@ Click **?** beside the search field for tips, or read the
 - **Do more from the results.** Sort and resize columns, scroll wide results,
   shorten displayed paths with folder aliases, preview with Quick Look, open in
   another app or Terminal, reveal in Finder, and copy files, names, or paths. Drag files or folders
-  into Finder or attach them to a message.
+  into Finder or attach them to a message. Select one or more files and press
+  **⌘Delete** or right-click → **Move to Trash…**. Everywhere always asks for confirmation.
 - **Find files on disconnected drives.** Retain the last indexed metadata for
   removable and network volumes. Reconnect the drive to open or preview a file.
 - **Control the background work.** Choose folders and exclusions, pause or resume

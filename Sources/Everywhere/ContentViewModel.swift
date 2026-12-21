@@ -4,6 +4,22 @@ import EverywhereCore
 import UniformTypeIdentifiers
 
 final class ContentViewModel: ObservableObject, @unchecked Sendable {
+    @Published var isStructuredSearch = false {
+        didSet {
+            guard isStructuredSearch != oldValue else { return }
+            selection = []
+            scheduleSearch()
+            focusSearch()
+        }
+    }
+    @Published var structuredSearch = StructuredSearch() {
+        didSet {
+            if isStructuredSearch && structuredSearch != oldValue {
+                if structuredSearch.isEmpty { structuredSortEmptyResults = false }
+                scheduleSearch()
+            }
+        }
+    }
     @Published var searchText: String = "" {
         didSet {
             if searchText != oldValue {
@@ -68,7 +84,15 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     @Published private(set) var showsSearchIndicator = false
     @Published private(set) var sortKey: SortKey = .name
     @Published private(set) var sortAscending = true
-    @Published private var sortEmptyResults = false
+    private var textSortEmptyResults = false
+    private var structuredSortEmptyResults = false
+    private var sortEmptyResults: Bool {
+        get { isStructuredSearch ? structuredSortEmptyResults : textSortEmptyResults }
+        set {
+            if isStructuredSearch { structuredSortEmptyResults = newValue }
+            else { textSortEmptyResults = newValue }
+        }
+    }
     @Published var focusToken = 0
 
     private let defaults: UserDefaults
@@ -81,10 +105,14 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     private var warmTask: Task<Void, Never>?
     private var warmCancellation = SearchCancellation()
     private var resultSnapshot: Int64?
+    private var loadedRowCount = 0
+    private var pendingTrash: Set<Entry> = []
     private var loadedGeneration: UInt64 = 0
     private var searchInFlight = false
+    private var isMovingToTrash = false
     private var pendingIndexRefresh = false
     private var memorySubscription: AnyCancellable?
+    private var metadataSubscription: AnyCancellable?
     private var changeSubscription: AnyCancellable?
     private var indexSubscription: AnyCancellable?
     private var scopeSubscription: AnyCancellable?
@@ -118,6 +146,13 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleSearch() }
+        metadataSubscription = indexService.settings.$indexFinderMetadata
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.isStructuredSearch, self.structuredSearch.needsFinderMetadata else { return }
+                self.scheduleSearch()
+            }
         changeSubscription = indexService.$indexRevision
             .dropFirst()
             .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
@@ -168,11 +203,11 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     }
 
     private var isEmptySearch: Bool {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isStructuredSearch ? structuredSearch.isEmpty : searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var isBrowsingEntireIndex: Bool {
-        isEmptySearch && selectedScopeID == nil && kindFilter == .all && showHidden
+        isEmptySearch && selectedScopeID == nil && (isStructuredSearch || (kindFilter == .all && showHidden))
     }
 
     var showsNoMatches: Bool {
@@ -196,11 +231,13 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     }
 
     func rememberSearch() {
+        guard !isStructuredSearch else { return }
         history.record(searchText)
         defaults.set(history.entries, forKey: "SearchHistory")
     }
 
     func navigateHistory(backward: Bool) {
+        guard !isStructuredSearch else { return }
         let value = backward ? history.previous(current: searchText) : history.next()
         guard let value else { return }
         navigatingHistory = true
@@ -215,26 +252,31 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
 
     func clearSearch() {
         sortEmptyResults = false
-        if searchText.isEmpty { scheduleSearch() }
-        searchText = ""
+        if isStructuredSearch {
+            structuredSearch = StructuredSearch()
+        } else {
+            if searchText.isEmpty { scheduleSearch() }
+            searchText = ""
+        }
         selection = []
         focusSearch()
     }
 
     private func currentRequest() -> SearchRequest {
-        SearchRequest(
-            text: searchText,
-            kind: kindFilter,
-            includeHidden: showHidden,
-            matchPath: matchPath,
-            useRegex: useRegex,
-            matchCase: matchCase,
-            wholeWord: wholeWord,
+        let scope = scopes.first { $0.id == selectedScopeID }
+        if isStructuredSearch {
+            return SearchRequest(matchCase: structuredSearch.caseSensitive,
+                                 sortKey: sortKey, ascending: sortAscending, sortEmptyResults: sortEmptyResults,
+                                 limit: 200, scope: scope, structured: structuredSearch, referenceDate: Date())
+        }
+        return SearchRequest(
+            text: searchText, kind: kindFilter, includeHidden: showHidden,
+            matchPath: matchPath, useRegex: useRegex, matchCase: matchCase, wholeWord: wholeWord,
             sortKey: sortKey,
             ascending: sortAscending,
             sortEmptyResults: sortEmptyResults,
             limit: 200,
-            scope: scopes.first { $0.id == selectedScopeID }
+            scope: scope
         )
     }
 
@@ -261,7 +303,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     func loadMoreResults(after row: Int) {
         guard !searchInFlight, loadedGeneration == searchGeneration,
               row >= results.count - 40, results.count < totalMatches else { return }
-        scheduleSearch(offset: results.count)
+        scheduleSearch(offset: loadedRowCount)
     }
 
     private func prepareMemorySearch() {
@@ -312,13 +354,17 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         searchCancellation = cancellation
         searchGeneration &+= 1
         let generation = searchGeneration
-        var request = currentRequest()
+        var request = offset == 0 ? currentRequest() : displayedRequest
         request.offset = offset
+        let missingMetadata = request.structured?.needsFinderMetadata == true && !indexService.settings.indexFinderMetadata
         let started = CFAbsoluteTimeGetCurrent()
         let db = database
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard !Task.isCancelled else { return }
             do {
+                if missingMetadata {
+                    throw DatabaseError.invalidQuery("Turn on “Index Finder tags and last opened dates” in Settings → Indexing to use these criteria.")
+                }
                 let result = try db.search(request, useMemory: useMemory, cancellation: cancellation)
                 guard !Task.isCancelled else { return }
                 DispatchQueue.main.async {
@@ -333,6 +379,10 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
                     self.resultsAreCurrent = true
                     self.elapsedMS = (CFAbsoluteTimeGetCurrent() - started) * 1000
                     self.finishSearch()
+                    if !self.pendingTrash.isEmpty, !result.entries.isEmpty,
+                       result.entries.allSatisfy(self.pendingTrash.contains) {
+                        self.loadMoreResults(after: self.results.count)
+                    }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -350,14 +400,16 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     }
 
     private func apply(_ result: SearchResult, append: Bool) {
+        let entries = pendingTrash.isEmpty ? result.entries : result.entries.filter { !pendingTrash.contains($0) }
         if append {
-            results.append(contentsOf: result.entries)
+            results.append(contentsOf: entries)
         } else {
-            selection.formIntersection(Set(result.entries.map(\.id)))
-            results = result.entries
+            selection.formIntersection(Set(entries.map(\.id)))
+            results = entries
         }
+        loadedRowCount = displayedRequest.offset + result.entries.count
         resultSnapshot = result.snapshotVersion
-        totalMatches = result.total
+        totalMatches = result.total - (loadedRowCount - results.count)
         elapsedMS = result.elapsedMS
         cacheStatistics = result.cacheStatistics
         searchError = nil
@@ -389,6 +441,51 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         alert.addButton(withTitle: "OK")
         if let window = hostWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
         return false
+    }
+
+    func canMoveToTrash(_ entries: [Entry]) -> Bool {
+        !isMovingToTrash && !entries.isEmpty && entries.allSatisfy { TrashRequest.isEligible($0) && isAvailable($0) }
+    }
+
+    func confirmMoveToTrash(_ entries: [Entry], in window: NSWindow) {
+        guard canMoveToTrash(entries), window.attachedSheet == nil else { return }
+        isMovingToTrash = true
+        Task { @MainActor in
+            defer { isMovingToTrash = false }
+            let request = await Task.detached(priority: .userInitiated) { TrashRequest(entries) }.value
+            guard let request, window.isVisible, window.attachedSheet == nil, requireAvailable(entries) else { return }
+            var failures = request.failures
+            if let confirmation = request.confirmationAlert() {
+                let response = await confirmation.beginSheetModal(for: window)
+                guard response == .alertSecondButtonReturn, requireAvailable(entries) else { return }
+                let outcome = await Task.detached(priority: .userInitiated) { request.move(after: response) }.value
+                if !outcome.moved.isEmpty { removeTrashedResults(outcome.moved) }
+                failures = outcome.failures
+            }
+            if !failures.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = failures.count == 1
+                    ? "Couldn’t move one file to the Trash"
+                    : "Couldn’t move \(failures.count) files to the Trash"
+                TrashRequest.showDetails(failures, in: alert)
+                _ = await alert.beginSheetModal(for: window)
+            }
+        }
+    }
+
+    private func removeTrashedResults(_ entries: [Entry]) {
+        let moved = Set(entries)
+        pendingTrash.formUnion(moved)
+        indexService.noteFilesTrashed(at: entries.map(\.path)) { [weak self] in
+            self?.pendingTrash.subtract(moved)
+        }
+        let removed = results.filter { moved.contains($0) }
+        guard !removed.isEmpty else { return }
+        selection.subtract(removed.map(\.id))
+        results.removeAll { moved.contains($0) }
+        totalMatches -= removed.count
+        if results.isEmpty { loadMoreResults(after: 0) }
     }
 
     func confirmAndOpen(_ entries: [Entry]) {

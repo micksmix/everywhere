@@ -97,6 +97,58 @@ final class ResultsTableViewTests: XCTestCase {
     }
 
     @MainActor
+    func testTrashMenuRequiresExplicitCurrentFileResults() async throws {
+        let suite = "EverywhereTrashMenuTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        defaults.set(directory.appendingPathComponent("db/index.sqlite").path, forKey: "IndexDatabasePath")
+        let settings = IndexSettings(defaults: defaults)
+        settings.indexingEnabled = false
+        settings.roots = []
+        let database = try Database(path: settings.indexPath)
+        let tree = TestTree(db: database, rootPath: directory.path)
+        try tree.add(path: directory.appendingPathComponent("test-folder/test-a.txt").path)
+        try tree.add(path: directory.appendingPathComponent("test-folder/test-b.txt").path)
+        let service = IndexService(settings: settings, database: database)
+        let model = ContentViewModel(database: database, indexService: service, defaults: defaults)
+        model.searchText = "test-"
+        await waitForResults(3, in: model)
+
+        let coordinator = ResultsTableView.Coordinator(viewModel: model, pathAliasSettings: model.pathAliasSettings)
+        let (_, table) = ResultsTableView.makeScrollableTable()
+        table.dataSource = coordinator
+        table.delegate = coordinator
+        coordinator.attach(table: table)
+        coordinator.sync(table: table)
+        let menu = coordinator.makeContextMenu()
+        menu.removeItem(try XCTUnwrap(menu.item(withTitle: "Open With")))
+        let trash = try XCTUnwrap(menu.item(withTitle: "Move to Trash…"))
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertFalse(trash.isEnabled)
+
+        let files = IndexSet(model.results.indices.filter { !model.results[$0].isDirectory })
+        XCTAssertEqual(files.count, 2)
+        table.selectRowIndexes(IndexSet(integer: try XCTUnwrap(files.first)), byExtendingSelection: false)
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertTrue(trash.isEnabled)
+        XCTAssertEqual((trash.representedObject as? [Entry])?.count, 1)
+        table.selectRowIndexes(IndexSet(model.results.indices), byExtendingSelection: false)
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertFalse(trash.isEnabled)
+        table.selectRowIndexes(files, byExtendingSelection: false)
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertTrue(trash.isEnabled)
+        XCTAssertEqual(trash.representedObject as? [Entry], model.results.filter { !$0.isDirectory })
+
+        model.searchText = "test-a"
+        coordinator.menuNeedsUpdate(menu)
+        XCTAssertFalse(trash.isEnabled)
+        XCTAssertNil(trash.representedObject)
+    }
+
+    @MainActor
     func testDraggingUsesCurrentAvailableFileAndFolderURLs() async throws {
         let suite = "EverywhereDraggingTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -129,6 +181,8 @@ final class ResultsTableViewTests: XCTestCase {
         try model.pathAliasSettings.save(PathAlias(directory: directory.path, alias: "Test"))
         model.searchText = "drag-"
         await waitForResults(3, in: model)
+        let offlineEntry = try XCTUnwrap(model.results.first { $0.path == offlinePath })
+        XCTAssertFalse(model.canMoveToTrash([offlineEntry]))
         let coordinator = ResultsTableView.Coordinator(viewModel: model, pathAliasSettings: model.pathAliasSettings)
         let (_, table) = ResultsTableView.makeScrollableTable()
         table.dataSource = coordinator

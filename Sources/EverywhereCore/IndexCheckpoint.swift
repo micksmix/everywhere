@@ -15,6 +15,7 @@ struct IndexCheckpoint: Codable, Equatable {
     var roots: [String]
     var exclusions: [String]
     var namePatterns: [String]?
+    var indexFinderMetadata: Bool?
     var skipPathPrefixes: [String]
     var skipDirNames: [String]
     var volumeCursors: [String: VolumeCursor]
@@ -32,6 +33,7 @@ struct IndexCheckpoint: Codable, Equatable {
         roots = config.roots
         exclusions = config.exclusions
         namePatterns = config.namePatterns
+        indexFinderMetadata = config.indexFinderMetadata
         skipPathPrefixes = config.skipPathPrefixes
         skipDirNames = config.skipDirNames
         locationIdentities = config.locationIdentities
@@ -46,6 +48,7 @@ struct IndexCheckpoint: Codable, Equatable {
               databaseIdentity == Self.identity(of: databasePath),
               roots == config.roots, exclusions == config.exclusions,
               (namePatterns ?? []) == config.namePatterns,
+              (indexFinderMetadata ?? false) == config.indexFinderMetadata,
               (locationIdentities ?? []) == config.locationIdentities,
               skipPathPrefixes == config.skipPathPrefixes, skipDirNames == config.skipDirNames else { return false }
         let current = volumes ?? IndexedVolume.discover(config: config)

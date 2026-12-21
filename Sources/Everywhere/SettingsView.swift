@@ -325,11 +325,15 @@ struct SettingsView: View {
             .disabled(!settings.indexingEnabled)
             .onChange(of: settings.startupDelay) { _ in indexService.restartStartupDelay() }
             .onChange(of: settings.startupDelayUnit) { _ in indexService.restartStartupDelay() }
+            Toggle("Index Finder tags and last opened dates", isOn: $settings.indexFinderMetadata)
+                .disabled(!settings.indexingEnabled || (indexService.isBusy && indexService.phase != .waiting))
+                .onChange(of: settings.indexFinderMetadata) { _ in indexService.rebuild() }
         } header: {
             Text("Indexing")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Empty indexes build immediately. Search the saved index immediately. Delay checks after launch or re-enabling indexing (default: 120 seconds; 0 starts immediately; maximum: 365 days). Resume starts indexing immediately after a pause. Disabling indexing stops scans and live updates; saved results remain searchable.")
+                Text("Changing the Finder metadata setting rebuilds the index. Enabling it adds two Structured Search fields and can slow scans, especially on network drives.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)

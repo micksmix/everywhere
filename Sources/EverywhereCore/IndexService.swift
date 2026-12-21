@@ -134,6 +134,7 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
             settings.$locations.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$roots.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$exclusions.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$indexFinderMetadata.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$excludedNamePatterns.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$excludedFolders.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$builtInExcludedFolders.dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -158,6 +159,33 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
 
     public func isAvailable(path: String) -> Bool {
         locationStatus(for: path)?.isAvailable ?? true
+    }
+
+    public func noteFilesTrashed(at paths: [String], completion: @escaping () -> Void = {}) {
+        guard !paths.isEmpty else { return completion() }
+        let config = makeConfig()
+        indexingQueue.async { [weak self, database, changesQueue] in
+            let reconciler = FileChangeReconciler(db: database, config: config.preparingFilesystemPaths())
+            let result = Result {
+                try changesQueue.sync {
+                    try reconciler.run(paths: paths, isCancelled: { false })
+                }
+                return try database.count()
+            }
+            DispatchQueue.main.async { [weak self] in
+                completion()
+                guard let self else { return }
+                switch result {
+                case .success(let count):
+                    self.indexedRows = count
+                    self.hasLoadedIndexCount = true
+                    self.indexCountError = nil
+                case .failure(let error):
+                    self.lastError = "Could not update the index after moving files to the Trash: \(error)"
+                }
+                self.indexRevision += 1
+            }
+        }
     }
 
     public var isBusy: Bool { phase != .idle }
@@ -884,7 +912,8 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
             exclusions: settings.exclusions,
             namePatterns: settings.excludedNamePatterns,
             skipPathPrefixes: prefixes,
-            skipDirNames: settings.builtInExcludedDirectoryNames
+            skipDirNames: settings.builtInExcludedDirectoryNames,
+            indexFinderMetadata: settings.indexFinderMetadata
         )
         config.defaultSkipPathPrefixes = settings.builtInExcludedFolders
         config.explicitSkipPathPrefixes = [indexDirectory] + settings.excludedFolders

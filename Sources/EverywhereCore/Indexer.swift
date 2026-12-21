@@ -14,6 +14,7 @@ public struct IndexConfig: Sendable {
     public var skipDirNames: [String]
     public var batchSize: Int
     public var useBulkReader: Bool
+    public var indexFinderMetadata: Bool
     var locationAccess: [IndexLocationAccess] = []
     var locationIdentities: [String] = []
     var defaultSkipPathPrefixes: [String]? = nil
@@ -36,6 +37,7 @@ public struct IndexConfig: Sendable {
 
     func hasSameLogicalConfiguration(as other: Self) -> Bool {
         roots == other.roots && exclusions == other.exclusions && namePatterns == other.namePatterns
+            && indexFinderMetadata == other.indexFinderMetadata
             && skipDirNames == other.skipDirNames && defaultSkipPathPrefixes == other.defaultSkipPathPrefixes
             && explicitSkipPathPrefixes == other.explicitSkipPathPrefixes
             && (defaultSkipPathPrefixes != nil || skipPathPrefixes == other.skipPathPrefixes)
@@ -69,7 +71,8 @@ public struct IndexConfig: Sendable {
                 skipPathPrefixes: [String] = [],
                 skipDirNames: [String] = [],
                 batchSize: Int = 8192,
-                useBulkReader: Bool = true) {
+                useBulkReader: Bool = true,
+                indexFinderMetadata: Bool = false) {
         self.roots = roots
         self.exclusions = exclusions.map { $0.lowercased() }
         self.namePatterns = namePatterns
@@ -79,6 +82,7 @@ public struct IndexConfig: Sendable {
         self.skipDirNames = skipDirNames
         self.batchSize = batchSize
         self.useBulkReader = useBulkReader
+        self.indexFinderMetadata = indexFinderMetadata
     }
 
     private static func compile(_ patterns: [String]) -> [NSRegularExpression] {
@@ -321,7 +325,11 @@ enum DirectoryReader {
         let isSymlink: Bool
         let size: Int64
         let modified: Double
-        let created: Double
+        let created: Int64
+        var isRegular = false
+        var accessMask: UInt32 = 0
+        var fileFlags: UInt32 = 0
+        var finderFlags: UInt16 = 0
     }
 
     static func read(_ directory: String, preferBulk: Bool, out: inout [Item]) -> Bool {
@@ -348,13 +356,13 @@ enum DirectoryReader {
         while true {
             errno = 0
             guard let entry = readdir(dir) else { return errno == 0 }
-            let name = direntName(entry)
+            let name = Walk.direntName(entry)
             if name == "." || name == ".." { continue }
-            guard let info = lstatInfo(Walk.joinPath(directory, name)) else {
+            guard let info = Walk.lstatInfo(Walk.joinPath(directory, name), name: name) else {
                 if errno == ENOENT { continue }
                 return false
             }
-            out.append(Item(name: name, isDir: info.isDir, isSymlink: info.isSymlink, size: info.isDir ? 0 : info.size, modified: info.modified, created: info.created))
+            out.append(info)
         }
     }
 
@@ -365,6 +373,9 @@ enum DirectoryReader {
             | attrgroup_t(ATTR_CMN_OBJTYPE)
             | attrgroup_t(ATTR_CMN_CRTIME)
             | attrgroup_t(ATTR_CMN_MODTIME)
+            | attrgroup_t(ATTR_CMN_FNDRINFO)
+            | attrgroup_t(ATTR_CMN_ACCESSMASK)
+            | attrgroup_t(ATTR_CMN_FLAGS)
             | attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
         list.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
 
@@ -425,41 +436,55 @@ enum DirectoryReader {
         let nameLength = Int(u32(in: buffer, at: nameReference + 4))
         guard nameDataOffset > 0, nameLength > 0 else { return nil }
         let nameStart = nameReference + nameDataOffset
-        guard nameStart + nameLength <= base + length else { return nil }
+        guard nameStart >= attrBase + 64, nameStart + nameLength <= base + length else { return nil }
         guard buffer[nameStart + nameLength - 1] == 0 else { return nil }
         let name = String(decoding: buffer[nameStart..<(nameStart + nameLength - 1)], as: UTF8.self)
 
-        let objType = Int32(bitPattern: u32(in: buffer, at: attrBase + 28))
+        let objType = vtype(rawValue: u32(in: buffer, at: attrBase + 28))
         let createdSeconds = i64(in: buffer, at: attrBase + 32)
-        let createdNanoseconds = i64(in: buffer, at: attrBase + 40)
         let modSeconds = i64(in: buffer, at: attrBase + 48)
         let modNanoseconds = i64(in: buffer, at: attrBase + 56)
+        var offset = attrBase + 64
+        var finderFlags: UInt16 = 0
+        var accessMask: UInt32 = 0
+        var fileFlags: UInt32 = 0
+        if returnedCommon & attrgroup_t(ATTR_CMN_FNDRINFO) != 0 {
+            guard offset + 32 <= nameStart else { return nil }
+            finderFlags = UInt16(buffer[offset + 8]) << 8 | UInt16(buffer[offset + 9])
+            offset += 32
+        }
+        if returnedCommon & attrgroup_t(ATTR_CMN_ACCESSMASK) != 0 {
+            guard offset + 4 <= nameStart else { return nil }
+            accessMask = u32(in: buffer, at: offset)
+            offset += 4
+        }
+        if returnedCommon & attrgroup_t(ATTR_CMN_FLAGS) != 0 {
+            guard offset + 4 <= nameStart else { return nil }
+            fileFlags = u32(in: buffer, at: offset)
+            offset += 4
+        }
         var size: Int64 = 0
         if returnedFile & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 {
-            guard length >= 4 + 20 + 8 + 4 + 16 + 16 + 8 else { return nil }
-            size = i64(in: buffer, at: attrBase + 64)
+            guard offset + 8 <= nameStart else { return nil }
+            size = i64(in: buffer, at: offset)
         }
 
         return Item(
             name: name,
-            isDir: objType == 2,
-            isSymlink: objType == 5,
+            isDir: objType == VDIR,
+            isSymlink: objType == VLNK,
             size: size,
             modified: Double(modSeconds) + Double(modNanoseconds) / 1_000_000_000,
-            created: Double(createdSeconds) + Double(createdNanoseconds) / 1_000_000_000
+            created: createdSeconds,
+            isRegular: objType == VREG,
+            accessMask: accessMask,
+            fileFlags: fileFlags,
+            finderFlags: finderFlags
         )
     }
 }
 
 enum Walk {
-    struct StatInfo {
-        let isDir: Bool
-        let isSymlink: Bool
-        let size: Int64
-        let modified: Double
-        let created: Double
-    }
-
     static func joinPath(_ parent: String, _ name: String) -> String {
         if parent == "/" { return "/" + name }
         if parent.hasSuffix("/") { return parent + name }
@@ -480,18 +505,26 @@ enum Walk {
         return result
     }
 
-    static func lstatInfo(_ path: String) -> StatInfo? {
+    static func lstatInfo(_ path: String, name: String = "") -> DirectoryReader.Item? {
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
         let kind = st.st_mode & S_IFMT
         let modified = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
-        let created = Double(st.st_birthtimespec.tv_sec) + Double(st.st_birthtimespec.tv_nsec) / 1_000_000_000
-        return StatInfo(
+        let finderFlags = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 32) { bytes -> UInt16 in
+            guard getxattr(path, "com.apple.FinderInfo", bytes.baseAddress, 32, 0, XATTR_NOFOLLOW) == 32 else { return 0 }
+            return UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+        }
+        return DirectoryReader.Item(
+            name: name,
             isDir: kind == S_IFDIR,
             isSymlink: kind == S_IFLNK,
-            size: Int64(st.st_size),
+            size: kind == S_IFDIR ? 0 : Int64(st.st_size),
             modified: modified,
-            created: created
+            created: Int64(st.st_birthtimespec.tv_sec),
+            isRegular: kind == S_IFREG,
+            accessMask: UInt32(st.st_mode),
+            fileFlags: st.st_flags,
+            finderFlags: finderFlags
         )
     }
 
@@ -507,12 +540,6 @@ enum Walk {
             return String(cString: base)
         }
     }
-}
-
-extension DirectoryReader {
-    static func lstatInfo(_ path: String) -> Walk.StatInfo? { Walk.lstatInfo(path) }
-    static func joinPath(_ parent: String, _ name: String) -> String { Walk.joinPath(parent, name) }
-    static func direntName(_ entry: UnsafeMutablePointer<dirent>) -> String { Walk.direntName(entry) }
 }
 
 public final class FilesystemIndexer: IndexEngine {
@@ -551,7 +578,13 @@ public final class FilesystemIndexer: IndexEngine {
         }
         for root in roots {
             if isCancelled() { return }
-            let id = try db.ensureRootRow(path: root)
+            let id: Int64
+            if root != "/", let info = Walk.lstatInfo(root), info.isDir {
+                let metadata = IndexedMetadata(item: info, path: root, indexFinderMetadata: config.indexFinderMetadata)
+                id = try db.ensureRootRow(path: root, metadata: metadata, modified: info.modified)
+            } else {
+                id = try db.ensureRootRow(path: root)
+            }
             guard seenRootIDs.insert(id).inserted else { continue }
             level.append(DirPairCollector.Root(path: Walk.normalizePath(root), id: id))
         }
@@ -602,7 +635,8 @@ public final class FilesystemIndexer: IndexEngine {
             if item.isDir {
                 collector.add(path, id: id)
             }
-            let row = IndexRow(id: id, parent: parentID, name: item.name, isDir: item.isDir, size: item.size, modified: item.modified)
+            var row = IndexRow(id: id, parent: parentID, name: item.name, isDir: item.isDir, size: item.size, modified: item.modified)
+            row.metadata = IndexedMetadata(item: item, path: path, indexFinderMetadata: config.indexFinderMetadata)
             do {
                 try buffer.add(row)
                 bump {
@@ -628,7 +662,7 @@ public final class Reconciler: IndexEngine {
     private var pendingDeletes: [Int64] = []
 
     public init(db: Database, config: IndexConfig, roots: [String], skipUnchangedDirs: Bool, scanKnownSubdirectories: Bool = true) {
-        self.indexRoots = config.roots
+        self.indexRoots = config.roots.map(Walk.normalizePath)
         self.scanKnownSubdirectories = scanKnownSubdirectories
         self.skipUnchangedDirs = skipUnchangedDirs
         var config = config
@@ -650,17 +684,20 @@ public final class Reconciler: IndexEngine {
                 }
                 continue
             }
-            var ancestor = try db.indexedDirectoryAncestor(path: root, roots: indexRoots)
-            if let directory = ancestor, !indexRoots.map(Walk.normalizePath).contains(directory.path),
-               let info = Walk.lstatInfo(directory.path), !info.isDir {
-                ancestor = try db.indexedDirectoryAncestor(path: (directory.path as NSString).deletingLastPathComponent,
-                                                          roots: indexRoots)
-            }
-            let path = ancestor?.path ?? indexRoots.map(Walk.normalizePath).filter {
+            let ancestor = try db.indexedDirectoryAncestor(path: root, roots: indexRoots)
+            guard var path = ancestor?.path ?? indexRoots.filter({
                 IndexedVolume.contains($0, root)
-            }.min(by: { $0.count < $1.count })
-            guard let path, let id = try db.ensureDirectoryRow(path: path, roots: indexRoots) else { continue }
+            }).min(by: { $0.count < $1.count }) else { continue }
+            var info = Walk.lstatInfo(path)
+            if !indexRoots.contains(path), info?.isDir == false {
+                path = (path as NSString).deletingLastPathComponent
+                info = Walk.lstatInfo(path)
+            }
+            guard let id = try db.ensureDirectoryRow(path: path, roots: indexRoots) else { continue }
             guard seenRootIDs.insert(id).inserted else { continue }
+            if path != "/", let info, info.isDir {
+                try refreshStartingDirectory(path: path, id: id, info: info)
+            }
             level.append(DirPairCollector.Root(path: path, id: id))
         }
         if scanKnownSubdirectories {
@@ -690,6 +727,19 @@ public final class Reconciler: IndexEngine {
         try buffer.flush()
         try flushDeletes()
         reportProgress(progress, force: true)
+    }
+
+    private func refreshStartingDirectory(path: String, id: Int64, info: DirectoryReader.Item) throws {
+        let parentPath = (path as NSString).deletingLastPathComponent
+        let parent = try db.indexedDirectoryAncestor(path: parentPath, roots: indexRoots)?.id ?? 0
+        let name = parent == 0 ? path : (path as NSString).lastPathComponent
+        guard let row = try db.child(ofParent: parent, name: name), row.id == id else { return }
+        let metadata = IndexedMetadata(item: info, path: path, indexFinderMetadata: config.indexFinderMetadata)
+        guard row.metadata != metadata, try config.validateLocation(at: path) else { return }
+        var updated = IndexRow(id: id, parent: parent, name: name, isDir: true, size: 0, modified: info.modified)
+        updated.metadata = metadata
+        try db.insert(rows: [updated])
+        bump { $0.dirs += 1; $0.rows += 1 }
     }
 
     private func appendDelete(_ id: Int64) throws {
@@ -772,10 +822,12 @@ public final class Reconciler: IndexEngine {
                 }
             } catch { recordError(error); return }
             let row = byName.removeValue(forKey: item.name)
+            let metadata = IndexedMetadata(item: item, path: path, indexFinderMetadata: config.indexFinderMetadata)
             let unchanged = row.map { stored in
                 stored.isDirectory == item.isDir
                     && stored.size == item.size
                     && stored.modified.timeIntervalSince1970 == Double(Int64(item.modified))
+                    && stored.metadata == metadata
             } ?? false
 
             let id: Int64
@@ -783,7 +835,8 @@ public final class Reconciler: IndexEngine {
                 id = row?.id ?? 0
             } else {
                 id = row?.id ?? (try? takeID()) ?? 0
-                let indexRow = IndexRow(id: id, parent: dirID, name: item.name, isDir: item.isDir, size: item.size, modified: item.modified)
+                var indexRow = IndexRow(id: id, parent: dirID, name: item.name, isDir: item.isDir, size: item.size, modified: item.modified)
+                indexRow.metadata = metadata
                 do {
                     if let row, row.isDirectory && !item.isDir {
                         guard !config.protectsUnavailableDescendant(of: path) else { continue }

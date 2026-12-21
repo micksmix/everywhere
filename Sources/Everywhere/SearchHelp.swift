@@ -2,20 +2,24 @@ import AppKit
 import SwiftUI
 
 struct SearchHelpButton: NSViewRepresentable {
+    var structured = false
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSButton {
         let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.showTips(_:)))
         button.bezelStyle = .helpButton
         button.setButtonType(.momentaryPushIn)
-        button.toolTip = "Show search syntax tips"
-        button.setAccessibilityLabel("Search syntax tips")
-        button.setAccessibilityHelp("Shows examples of filename patterns and search filters.")
         button.setContentHuggingPriority(.required, for: .horizontal)
         return button
     }
 
-    func updateNSView(_ button: NSButton, context: Context) {}
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.structured = structured
+        button.toolTip = structured ? "Show Structured Search help" : "Show search syntax tips"
+        button.setAccessibilityLabel(structured ? "Structured Search help" : "Search syntax tips")
+        button.setAccessibilityHelp(structured ? "Opens the guide to criteria, groups and options." : "Shows examples of filename patterns and search filters.")
+    }
 
     static func dismantleNSView(_ button: NSButton, coordinator: Coordinator) {
         coordinator.popover.close()
@@ -23,9 +27,11 @@ struct SearchHelpButton: NSViewRepresentable {
 
     final class Coordinator: NSObject {
         let popover = NSPopover()
+        var structured = false
 
         @objc func showTips(_ sender: NSButton) {
             if popover.isShown { popover.performClose(sender); return }
+            if structured { AppHelp.showStructuredSearch(); return }
             popover.behavior = .transient
             popover.contentViewController = NSHostingController(rootView: SearchTipsView { [weak self] in
                 self?.popover.performClose(nil)
@@ -91,6 +97,8 @@ enum AppHelp {
     static func showGuide() { open(anchor: nil) }
 
     static func showSearchSyntax() { open(anchor: "search-with-patterns") }
+
+    static func showStructuredSearch() { open(anchor: "structured-search") }
 
     private static func open(anchor: String?) {
         if let folder = Bundle.main.object(forInfoDictionaryKey: "CFBundleHelpBookFolder") as? String,

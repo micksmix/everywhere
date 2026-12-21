@@ -257,7 +257,21 @@ final class DatabaseMaintenanceTests: XCTestCase {
         }
     }
 
-    func testReopeningLegacyVersionFourTriggerUpgradesWithoutRebuildingOrRepeatedWrites() throws {
+    func testPreviousIndexFormatIsReplacedForStructuredMetadata() throws {
+        try withDatabasePath { path in
+            do {
+                let db = try Database(path: path)
+                try TestTree(db: db).add(path: "/old.pdf")
+                try SQLiteObserver(path: path).execute("PRAGMA user_version = 4")
+            }
+            let next = try Database(path: path)
+            XCTAssertEqual(try next.count(), 0)
+            try TestTree(db: next).add(path: "/current.pdf")
+            XCTAssertEqual(try next.search(.init(text: "ext:pdf")).entries.map(\.name), ["current.pdf"])
+        }
+    }
+
+    func testReopeningLegacyTriggerOnCurrentSchemaUpgradesWithoutRebuildingOrRepeatedWrites() throws {
         try withDatabasePath { path in
             let saved = try { () throws -> (root: Int64, file: Int64) in
                 let db = try Database(path: path)
@@ -278,7 +292,7 @@ final class DatabaseMaintenanceTests: XCTestCase {
             do {
                 let db = try Database(path: path)
                 XCTAssertEqual(IndexCheckpoint.identity(of: path), identity)
-                XCTAssertEqual(try observer.integer("PRAGMA user_version"), 4)
+                XCTAssertEqual(try observer.integer("PRAGMA user_version"), Int64(Database.schemaVersion))
                 XCTAssertEqual(try db.count(), 2)
                 XCTAssertEqual(try db.child(ofParent: saved.root, name: "legacy report.txt")?.id, saved.file)
                 XCTAssertEqual(try db.search(SearchRequest(text: "report", wholeWord: true)).entries.map(\.id), [saved.file])

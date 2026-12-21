@@ -76,8 +76,9 @@ struct FilterQuery {
         SearchQueryParser.parse(text).groups.contains { $0.terms.contains { split($0) != nil || isFolderPrefix($0) } }
     }
 
-    init(_ text: String, scope: SearchScope? = nil, now: Date = Date(), calendar: Calendar = .current) throws {
-        let activeGroups = try SearchQueryParser.parse(text).groups.map { group in
+    init(_ text: String, scope: SearchScope? = nil, now: Date = Date(), calendar: Calendar = .current,
+         structured: Group? = nil) throws {
+        let activeGroups = try structured.map { [$0] } ?? SearchQueryParser.parse(text).groups.map { group in
             var terms: [ParsedTerm] = []
             var filters: [Filter] = []
             for term in group.terms {
