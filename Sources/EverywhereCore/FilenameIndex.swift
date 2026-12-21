@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import os
 
 final class FilenameIndex {
     struct Row {
@@ -33,6 +34,7 @@ final class FilenameIndex {
     private var previousFilters: [[FilterQuery.Filter]]?
     private var previousTerms: [String]?
     private var previousMatches: [UInt32] = []
+    private var previousOrdering: Ordering?
     private var folderScopes: [FolderScope.Key: FolderScope] = [:]
     private var recentScopes: [FolderScope.Key] = []
     private var directoryParents: [Int64: Int64]?
@@ -117,7 +119,12 @@ final class FilenameIndex {
     func prepareSort(key: SortKey, ascending: Bool, cancellation: SearchCancellation?, pathIndex: () throws -> PathSortIndex) throws {
         let ordering = Ordering(key: key, ascending: ascending)
         if sortOrders[ordering] != nil { return }
-        let sorted = try sortedIndices(idOrder, ordering: ordering, cancellation: cancellation, pathIndex: pathIndex)
+        let sorted: [UInt32]
+        if key == .size, idOrder.count >= 4096, let byName = sortOrders[Ordering(key: .name, ascending: true)] {
+            sorted = try stableSizeOrder(byName, ascending: ascending, cancellation: cancellation)
+        } else {
+            sorted = try sortedIndices(idOrder, ordering: ordering, cancellation: cancellation, pathIndex: pathIndex)
+        }
         let runs = ordering.key == .name ? try repeatedNameRunEnds(in: sorted, cancellation: cancellation) : nil
         if recentOrders.count == 3, let oldest = recentOrders.first {
             sortOrders[oldest] = nil
@@ -127,6 +134,38 @@ final class FilenameIndex {
         recentOrders.append(ordering)
         sortOrders[ordering] = sorted
         nameRunEnds[ordering] = runs
+    }
+
+    private func stableSizeOrder(_ byName: [UInt32], ascending: Bool, cancellation: SearchCancellation?) throws -> [UInt32] {
+        let signBit = UInt64(1) << 63
+        let flip = ascending ? signBit : ~signBit
+        var order = byName
+        var scratch = [UInt32](repeating: 0, count: order.count)
+        for shift in stride(from: 0, to: 64, by: 8) {
+            func digit(_ index: UInt32) -> Int {
+                Int(((UInt64(bitPattern: rows[index].size) ^ flip) >> shift) & 255)
+            }
+            var offsets = [Int](repeating: 0, count: 256)
+            for (position, index) in idOrder.enumerated() {
+                if position % 1024 == 0 { try cancellation?.check() }
+                offsets[digit(index)] += 1
+            }
+            if offsets.contains(order.count) { continue }
+            var start = 0
+            for bucket in offsets.indices {
+                let count = offsets[bucket]
+                offsets[bucket] = start
+                start += count
+            }
+            for (position, index) in order.enumerated() {
+                if position % 1024 == 0 { try cancellation?.check() }
+                let bucket = digit(index)
+                scratch[offsets[bucket]] = index
+                offsets[bucket] += 1
+            }
+            swap(&order, &scratch)
+        }
+        return order
     }
 
     private func repeatedNameRunEnds(in order: [UInt32], cancellation: SearchCancellation?) throws -> [UInt32]? {
@@ -245,6 +284,70 @@ final class FilenameIndex {
         return FolderScope(parents: parents, included: roots.included)
     }
 
+    private func matchingNames(in candidates: [UInt32], query: NameQuery, request: SearchRequest,
+                               cancellation: SearchCancellation?) throws -> [UInt32] {
+        let rows = self.rows
+        let names = self.names
+        let repeatedNames = self.repeatedNames
+        let literal = query.singleLiteral
+        @Sendable func scan(_ range: Range<Int>) -> [UInt32] {
+            var matches: [UInt32] = []
+            var nameMatches: [Int: Bool] = [:]
+            names.withUnsafeBufferPointer { bytes in
+                for position in range {
+                    if position % 256 == 0 && cancellation?.isCancelled == true { break }
+                    let index = candidates[position]
+                    let row = rows[index]
+                    guard request.includeHidden || bytes[row.nameOffset] != 46,
+                          request.kind != .files || !row.isDirectory,
+                          request.kind != .folders || row.isDirectory else { continue }
+                    if row.isASCII {
+                        if let literal {
+                            if let matched = literal.matchesASCII(mask: row.mask) {
+                                if matched { matches.append(index) }
+                                continue
+                            }
+                        } else if !query.mayMatch(mask: row.mask) { continue }
+                    }
+                    let memoize = repeatedNames && (literal == nil || !row.isASCII)
+                    if memoize, let matched = nameMatches[row.nameOffset] {
+                        if matched { matches.append(index) }
+                        continue
+                    }
+                    let name = UnsafeBufferPointer(start: bytes.baseAddress! + row.nameOffset, count: Int(row.nameLength))
+                    let matched = literal?.matches(name, isASCII: row.isASCII) ?? query.matches(bytes: name, isASCII: row.isASCII)
+                    if memoize { nameMatches[row.nameOffset] = matched }
+                    if matched { matches.append(index) }
+                }
+            }
+            return matches
+        }
+
+        let minimumBatchSize = 4096
+        guard literal != nil, candidates.count >= 2 * minimumBatchSize else {
+            let matches = scan(candidates.indices)
+            try cancellation?.check()
+            return matches
+        }
+        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount, candidates.count / minimumBatchSize)
+        let batches = OSAllocatedUnfairLock(initialState: [[UInt32]](repeating: [], count: workers))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            let start = candidates.count * worker / workers
+            let end = candidates.count * (worker + 1) / workers
+            let matches = scan(start..<end)
+            batches.withLock { $0[worker] = matches }
+        }
+        try cancellation?.check()
+        let results = batches.withLock { $0 }
+        var matches: [UInt32] = []
+        matches.reserveCapacity(results.reduce(0) { $0 + $1.count })
+        for batch in results {
+            try cancellation?.check()
+            matches.append(contentsOf: batch)
+        }
+        return matches
+    }
+
     func select(request: SearchRequest, cancellation: SearchCancellation?, filteredGroups: [FilterQuery.Group]? = nil,
                 folderFilters: [[FolderScope.Filter]] = [], parsedQuery: ParsedQuery? = nil,
                 pathIndex: () throws -> PathSortIndex) throws -> (rows: [(Row, String)], total: Int) {
@@ -264,9 +367,18 @@ final class FilenameIndex {
                 reuse = old.allSatisfy { term in new.contains { $0.contains(term) } }
             }
         }
+        let ordering = Ordering(key: request.sortKey, ascending: request.ascending)
+        if reuse, !identical, query.literalTerms?.count == 1, previousOrdering != nil,
+           sortOrders[ordering] != nil, previousMatches.count > idOrder.count / 4 {
+            reuse = false
+        }
         var matches: [UInt32] = []
         var scannedOrdering: Ordering?
-        if identical {
+        if request.sortEmptyResults, parsed.isEmpty, filteredGroups == nil, request.kind == .all,
+           request.includeHidden, !identical || previousOrdering != ordering {
+            matches = idOrder
+            reuse = false
+        } else if identical {
             matches = previousMatches
         } else if !reuse, let selected = try selectNameRuns(request: request, cancellation: cancellation, matchesName: { row, name in
             (!row.isASCII || query.mayMatch(mask: row.mask)) && query.matches(bytes: name, isASCII: row.isASCII)
@@ -274,41 +386,25 @@ final class FilenameIndex {
             matches = selected.matches
             scannedOrdering = selected.ordering
         } else {
-            let candidates = reuse ? previousMatches : idOrder
-            var nameMatches: [Int: Bool] = [:]
-            try names.withUnsafeBufferPointer { bytes in
-                for (offset, index) in candidates.enumerated() {
-                    if offset % 256 == 0 { try cancellation?.check() }
-                    let row = rows[index]
-                    guard request.includeHidden || bytes[row.nameOffset] != 46,
-                          request.kind != .files || !row.isDirectory,
-                          request.kind != .folders || row.isDirectory else { continue }
-                    if row.isASCII && !query.mayMatch(mask: row.mask) { continue }
-                    if repeatedNames, let matched = nameMatches[row.nameOffset] {
-                        if matched { matches.append(index) }
-                        continue
-                    }
-                    let name = UnsafeBufferPointer(start: bytes.baseAddress!.advanced(by: row.nameOffset), count: Int(row.nameLength))
-                    let matched = query.matches(bytes: name, isASCII: row.isASCII)
-                    if repeatedNames { nameMatches[row.nameOffset] = matched }
-                    if matched { matches.append(index) }
-                }
-            }
+            matches = try matchingNames(in: reuse ? previousMatches : idOrder, query: query, request: request, cancellation: cancellation)
         }
         if !identical, let filteredGroups {
             matches = try applyingFilters(matches, groups: filteredGroups, folderFilters: folderFilters, request: request,
                                           namesAlreadyMatched: true, cancellation: cancellation)
         }
-        let ordering = Ordering(key: request.sortKey, ascending: request.ascending)
-        let alreadySorted = scannedOrdering == ordering || (reuse && previousRequest?.sortKey == request.sortKey && previousRequest?.ascending == request.ascending)
-        matches = try applyingOrder(matches, ordering: ordering, alreadySorted: alreadySorted, cancellation: cancellation, pathIndex: pathIndex)
+        let alreadySorted = scannedOrdering == ordering || (reuse && previousOrdering == ordering)
+        let earlyPage = alreadySorted ? nil : try boundedPage(matches, request: request, ordering: ordering, cancellation: cancellation)
+        if earlyPage == nil {
+            matches = try applyingOrder(matches, ordering: ordering, alreadySorted: alreadySorted, cancellation: cancellation, pathIndex: pathIndex)
+        }
         try cancellation?.check()
+        previousOrdering = earlyPage == nil ? ordering : nil
         previousRequest = request
         previousQuery = .name(parsed)
         previousFilters = filters
         previousTerms = query.literalTerms
         previousMatches = matches
-        let page = matches.dropFirst(max(0, request.offset)).prefix(max(1, min(request.limit, 100_000)))
+        let page = earlyPage ?? matches.dropFirst(max(0, request.offset)).prefix(max(1, min(request.limit, 100_000)))
         return (page.map { (rows[$0], name(for: rows[$0])) }, matches.count)
     }
 
@@ -362,11 +458,12 @@ final class FilenameIndex {
             }
         }
         let ordering = Ordering(key: request.sortKey, ascending: request.ascending)
-        let alreadySorted = scannedOrdering == ordering || (identical && previousRequest?.sortKey == request.sortKey && previousRequest?.ascending == request.ascending)
+        let alreadySorted = scannedOrdering == ordering || (identical && previousOrdering == ordering)
         matches = try applyingOrder(matches, ordering: ordering, alreadySorted: alreadySorted, cancellation: cancellation, pathIndex: pathIndex)
         try cancellation?.check()
         previousRequest = request
         previousQuery = query
+        previousOrdering = ordering
         previousFilters = filters
         previousTerms = nil
         previousMatches = matches
@@ -430,6 +527,21 @@ final class FilenameIndex {
         return filtered
     }
 
+    private func boundedPage(_ matches: [UInt32], request: SearchRequest, ordering: Ordering,
+                             cancellation: SearchCancellation?) throws -> ArraySlice<UInt32>? {
+        guard ordering.key == .name || ordering.key == .size,
+              sortOrders[ordering] == nil, matches.count >= 4096 else { return nil }
+        var selected = SortedPage<UInt32>(request, cancellation: cancellation) {
+            self.less($0, $1, ordering: ordering, paths: nil)
+        }
+        guard let prefixLimit = selected.prefixLimit, prefixLimit < matches.count / 2 else { return nil }
+        for (position, index) in matches.enumerated() {
+            if position % 256 == 0 { try cancellation?.check() }
+            try selected.append(index)
+        }
+        return try selected.page()
+    }
+
     private func applyingOrder(_ matches: [UInt32], ordering: Ordering, alreadySorted: Bool, cancellation: SearchCancellation?,
                                pathIndex: () throws -> PathSortIndex) throws -> [UInt32] {
         if alreadySorted || matches.count < 2 { return matches }
@@ -467,6 +579,7 @@ final class FilenameIndex {
         previousFilters = nil
         previousTerms = nil
         previousMatches = []
+        previousOrdering = nil
         let positions = Dictionary(uniqueKeysWithValues: changedIDs.compactMap { id in position(for: id).map { (id, $0) } })
         var idsChanged = false
         var namesChanged = false

@@ -561,6 +561,142 @@ across 500 directories with a 200-row limit and the Files filter. Times are
 medians of five searches after one warm-up. These measurements cover the core
 search through result construction and exclude table rendering.
 
+## Typing filename fragments, December 20, 2026
+
+A release build on an eight-core Apple M1 Mac with 16 GiB of RAM searched
+one million synthetic files under 10,000 folders. Each filename used one of
+20 mixed-case stems, a permuted hexadecimal number and one of 13 extensions.
+Every twentieth name included `-Résumé`. The same temporary database was used
+for both builds. The baseline was commit `7d4e7f0`.
+
+| Search | Before | After | Matches |
+| --- | ---: | ---: | ---: |
+| Cold `r`, including cache load | 3,034 ms | 597 ms | 345,088 |
+| Warm `r` | 93.5 ms | 22.2 ms | 345,088 |
+| `r` → `re` | 140.1 ms | 27.5 ms | 150,095 |
+| `re` → `rep` | 36.2 ms | 9.8 ms | 49,999 |
+| `e` → `en` | 280.4 ms | 30.4 ms | 150,000 |
+| Mid-name fragment `port` | 91.0 ms | 26.2 ms | 49,999 |
+| Unicode fragment `rés` | 810.2 ms | 26.5 ms | 50,000 |
+| Wildcard `*.js` as a control | 83.0 ms | 79.8 ms | 76,924 |
+
+Each search counted all matches and returned up to 200 rows in ascending Name
+order with paths. The cold row is the median of three alternating launches of
+the harness with an empty Swift cache and the filesystem cache left in place.
+Warm rows are medians of five runs after one warm-up with the cache and Name
+order prepared. The harness typed sequences such as `r`, `re`, `rep`, `repo`,
+`report`, `report_1` in order. It also tried unrelated fragments such as `port`.
+The timings exclude table drawing and real keystroke delivery.
+
+The two builds returned identical counts and ordered first-page IDs, paths,
+sizes and modification dates for 22 queries on this index and 20 each on two
+other million-file fixtures. For `e` → `en`, the ASCII-only fixture went from
+212.9 to 8.3 ms and a fixture with 300,000 distinct filenames went from 138.0
+to 30.7 ms. The mixed database stayed at 137,617,408 bytes. Both builds reported
+84,082,568 bytes of cache arrays after a miss and 4,046,816 bytes for Name order.
+These estimates exclude temporary allocations and other process memory.
+
+The full Name sort still took about 2.4 seconds on the mixed fixture when
+prepared separately. Until that order is ready, the cost of selecting a page
+can recur. For example, in the cold sequence `rep` → `repo` took 9.3 ms before
+and 9.9 ms after. Disk mode still streams names. A single disk `port` query
+took about 400 ms in both builds. The disposable harness used no real user index.
+
+### What changed in Swift
+
+- The 64-bit character mask assigns separate bits to folded ASCII letters,
+  digits and common punctuation. A single case-insensitive character with
+  its own bit can be answered directly for ASCII filenames. Unicode names
+  bypass the mask. A non-ASCII query can rule out ASCII names only if its
+  canonical decomposition still contains non-ASCII characters.
+- Single fragments with at least 8,192 candidates can use up to four workers.
+  Each reads an immutable slice of the cache and returns positions. Combining
+  slices in their original order preserves an existing sort. The extra workers
+  trade some CPU and temporary arrays for lower latency.
+- Following a very broad sorted result can mean jumping around memory on
+  every comparison. When the prior matches exceed a quarter of the index and
+  the requested sort is cached, a new literal can scan in ID order instead.
+  Smaller refinements and identical requests reuse their completed candidates.
+- Before Name order is ready, a broad search can use a bounded heap for early
+  pages. It retains all matching positions for refinement and tracks whether
+  they are sorted. Background preparation can still build the full order.
+  Cold loads, repeated paging before preparation finishes, and Unicode-heavy
+  indexes can still take longer.
+
+### Why keep SQLite for storage?
+
+With **Keep filename index in memory** enabled, Swift matches ordinary filename
+fragments against packed names. SQLite provides the read snapshot, incremental
+updates and full paths for the displayed page. Changing the storage engine alone
+would leave the per-keystroke matching and sorting work in place.
+
+| Option | Fit for filename fragments |
+| --- | --- |
+| [Tantivy n-grams](https://docs.rs/tantivy/latest/tantivy/tokenizer/struct.NgramTokenizer.html) | A plausible embedded search engine for selective fragments. Inner n-grams can find candidates anywhere in a filename. The app would need a Rust bridge, exact verification of combined grams, and synchronization with live updates. |
+| [LMDB](https://github.com/LMDB/lmdb/blob/mdb.master/libraries/liblmdb/lmdb.h#L4-L25) | A memory-mapped B-tree fits snapshot reads. Key ordering alone cannot locate a fragment in the middle of a name, so a separate search structure would still be needed. |
+| [DuckDB](https://duckdb.org/docs/2.0/sql/indexes) | Built-in min-max and adaptive radix tree indexes serve ranges and selective lookups. Neither directly indexes arbitrary substrings. |
+| [SQLite FTS5 trigrams](https://www.sqlite.org/fts5.html#the_trigram_tokenizer) | Useful for some disk queries of three or more characters. The first two keystrokes need a fallback, and a second set of postings costs space and update time. |
+
+These are design comparisons. Only SQLite and the Swift search code were timed.
+A separate SQL-only experiment counted matches in 200,000 synthetic filenames.
+Every hundredth name was `project_<i>_unit.pas`, the rest
+`workspace_<i>_component_filename.swift`. An extra external-content trigram
+index with `detail=none` and `columnsize=0` increased compacted database size
+by 26.6%. Median time to count matches over five warm `LIKE` queries fell from 16.41 to 1.12 ms
+for `.pas` (2,000 matches), but rose from 15.04 to 84.06 ms for `space`
+(198,000 matches). These timings exclude Swift verification, sorting, path
+construction and drawing. The experiment used an isolated in-memory database.
+
+## Sorting the whole index by Size, December 20, 2026
+
+Clicking **Size** with an empty query previously matched every filename
+and sorted all positions in memory before returning a page. Now an unfiltered
+request can start with the live row positions. While the full order is
+unavailable, broad requests can select the early pages with a bounded heap.
+With ascending Name order available, a stable byte-wise radix sort prepares
+the full Size order in the background. Equal sizes retain ascending name and
+ID order in either direction. The sort uses temporary position arrays and
+keeps the existing limit of three cached orders.
+
+Before the cache loads, or in disk mode, early unscoped pages use the existing
+SQLite size index. A separate count in the same snapshot includes all matching
+items. The ordered scan continues through every entry tied with the last size
+on the page, so Swift can apply the same Unicode name and ID comparison.
+This can involve many rows when folders and empty files share size zero.
+Opening and clearing a search still use the recent-items query.
+
+A disposable release harness on an Apple M1 used 1,000,000 synthetic files
+under 50,000 folders. Each folder had one empty file, five files with sizes
+cycling through a small range and 14 with widely distributed sizes. Some names
+included accented letters. The table reports medians of three runs, including
+exact totals and 200 returned paths. The harness requested pages at offsets
+0 and 200 smallest first, then repeated them largest first, with no background
+preparation between requests. The loaded-cache runs started with ascending
+Name order prepared. The cold runs started with a new database connection
+and no Swift cache. UI rendering and physical disk latency were not measured.
+
+| Whole-index Size page | Before | After |
+| --- | ---: | ---: |
+| Loaded cache, smallest first | 790.9 ms | 8.7 ms |
+| Loaded cache, largest first | 774.4 ms | 5.6 ms |
+| Cold cache, smallest first | 1,238.0 ms | 72.4 ms |
+| Disk mode, smallest first | 320.8 ms | 74.4 ms |
+| Disk mode, largest first | 298.2 ms | 4.0 ms |
+| Loaded cache, second page smallest first, before background work | 1.0 ms | 10.0 ms |
+| Cold sequence, second page smallest first, before background work | 0.9 ms | 78.6 ms |
+| Loaded cache, third page after descending Size preparation | 0.8 ms | 1.0 ms |
+
+Deferring the full sort makes the first click faster. Until preparation
+finishes, scrolling can repeat the page selection work. All 13 compared pages
+had identical totals, ordered IDs, sizes and paths. The database remained
+130,514,944 bytes with no new persistent index.
+
+In a separate three-run test with ascending Name order available, preparing the
+entire ascending Size order took a median of 72.4 ms, down from 788.8 ms.
+Reversing the sort after that preparation returned the largest 200 items
+in 5.8 ms, down from 822.5 ms. Without ascending Name order, full preparation
+still uses comparison sorting.
+
 ## Performance regression coverage — November 5, 2026
 
 Run the small committed regression suites with:
@@ -569,15 +705,15 @@ Run the small committed regression suites with:
 make test-performance
 ```
 
-This runs release-mode XCTest filtered to `PerformanceTests`. All 21 tests also run
-with `make test`; no environment flag is needed. They use isolated temporary databases
-and filesystem trees, never the application's index. Budgets constrain observable work
-and estimated allocated storage, not machine-dependent elapsed time. The focused suites
-took about 1.4 seconds excluding compilation on this Mac.
+This runs release-mode XCTest filtered to `PerformanceTests`. All 27 tests also run
+with `make test`. They use isolated temporary databases and filesystem trees.
+Budgets constrain observable work and estimated allocated storage. The focused
+suites took about 2.6 seconds excluding compilation on this Mac in December 2026.
 
 - [Search regressions](../Tests/EverywhereCoreTests/SearchPerformanceTests.swift)
-  count regex evaluations, directory-membership loads, retained sort arrays, and name
-  bytes. A 1,280-file fixture requires only 128 regex evaluations for its 128-file
+  check cold and prepared filename pages against disk results, Size ties across
+  pages and index changes, cancellation during page sorting, regex evaluations,
+  directory-membership loads, retained sort arrays and name bytes. A 1,280-file fixture requires only 128 regex evaluations for its 128-file
   scope, and 32 for a saved name/size predicate, rather than 1,280 each. Repeated
   basenames must share regex decisions without sharing row-specific scope/metadata
   decisions. Other budgets cover correlated OR filters, conservative Unicode handling,

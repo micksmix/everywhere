@@ -46,6 +46,36 @@ struct NameQuery {
     let requiredMasks: [UInt64]
     let literalTerms: [String]?
 
+    struct Literal {
+        let term: Term
+        let matchCase: Bool
+        let mask: UInt64
+        let exactMask: Bool
+        let requiresUnicode: Bool
+
+        func matchesASCII(mask available: UInt64) -> Bool? {
+            guard !requiresUnicode, available & mask == mask else { return false }
+            return exactMask ? true : nil
+        }
+
+        func matches(_ bytes: UnsafeBufferPointer<UInt8>, isASCII: Bool) -> Bool {
+            if isASCII && term.ascii {
+                return NameQuery.contains(bytes, needle: term.bytes, skips: term.skipTable, matchCase: matchCase)
+            }
+            let name = String(decoding: bytes, as: UTF8.self)
+            return (matchCase ? name : name.lowercased()).contains(term.text)
+        }
+    }
+
+    var singleLiteral: Literal? {
+        guard literalTerms?.count == 1 else { return nil }
+        let term = groups[0][0]
+        let mask = requiredMasks[0]
+        let exact = !matchCase && term.bytes.count == 1 && mask != 0 && mask != Self.sharedCharacterBit
+        let requiresUnicode = !term.ascii && !term.text.decomposedStringWithCanonicalMapping.utf8.allSatisfy { $0 < 128 }
+        return Literal(term: term, matchCase: matchCase, mask: mask, exactMask: exact, requiresUnicode: requiresUnicode)
+    }
+
     init(_ request: SearchRequest, parsed: ParsedQuery? = nil) {
         matchCase = request.matchCase
         let parsed = parsed ?? SearchQueryParser.parse(request.text)
@@ -75,11 +105,14 @@ struct NameQuery {
         literalTerms = [term.text]
     }
 
+    private static let sharedCharacterBit: UInt64 = 1
+    private static let characterBits: [UInt64] = (0...255).map { byte in
+        let upper = (97...122).contains(byte) ? byte - 32 : byte
+        return (33...95).contains(upper) ? UInt64(1) << (upper - 32) : sharedCharacterBit
+    }
+
     static func characterMask<S: Sequence>(_ bytes: S) -> UInt64 where S.Element == UInt8 {
-        bytes.reduce(UInt64(0)) { mask, byte in
-            let folded = byte >= 65 && byte <= 90 ? byte + 32 : byte
-            return mask | (UInt64(1) << (folded & 63))
-        }
+        bytes.reduce(UInt64(0)) { $0 | characterBits[Int($1)] }
     }
 
     func mayMatch(mask: UInt64) -> Bool {

@@ -304,6 +304,105 @@ final class SearchPerformanceTests: XCTestCase {
         }
     }
 
+    func testBroadLiteralPagesAndRefinementBeforeAndAfterNameSortPreparation() throws {
+        try db.beginBulkLoad()
+        let stems = ["Report", "REVIEW", "Record", "résumé", "archive"]
+        let count = 8195
+        for i in 0..<count {
+            let number = i * 7919 % count
+            let stem = stems[i % stems.count]
+            try tree.add(path: "/Files/\(stem)-\(number).txt")
+        }
+        try db.endBulkLoad()
+        let disk = try Database(path: db.path)
+        func compare(_ text: String, ascending: Bool = true, offset: Int = 0, sortCount: Int) throws {
+            let request = SearchRequest(text: text, ascending: ascending, limit: 37, offset: offset)
+            let expected = try disk.search(request)
+            let result = try db.search(request, useMemory: true)
+            XCTAssertEqual(result.total, expected.total, text)
+            XCTAssertEqual(result.entries, expected.entries, text)
+            XCTAssertEqual(result.cacheStatistics.sortCount, sortCount)
+        }
+        try compare("r", sortCount: 0)
+        try compare("r", offset: 37, sortCount: 0)
+        try compare("re", sortCount: 0)
+        try compare("re", ascending: false, offset: 74, sortCount: 0)
+        try compare("rep", ascending: false, sortCount: 0)
+        try compare("r", sortCount: 0)
+        try db.prepareSearchIndex()
+        try compare("r", offset: 111, sortCount: 1)
+        try compare("re", sortCount: 1)
+        try compare("rep", sortCount: 1)
+        try compare("report-1", offset: 37, sortCount: 1)
+        try compare("rés", sortCount: 1)
+    }
+
+    func testSizePagesAvoidFullSortAndKeepEqualSizesInNameOrder() throws {
+        try db.beginBulkLoad()
+        let sizes: [Int64] = [0, 1, 0, .max, .min, 255, 256, 1 << 32, 1 << 40, 1 << 48, 1 << 56, 0]
+        let names = ["zeta", "ALPHA", "alpha", "Été", "E\u{301}te\u{301}", ".hidden", "beta"]
+        for group in 0..<16 {
+            for i in 0..<256 {
+                let name = names[group % names.count] + "-\(i)"
+                try tree.add(path: "/group-\(group)/\(name)", size: sizes[i % sizes.count])
+            }
+        }
+        try db.endBulkLoad()
+        let all = try db.search(SearchRequest()).entries
+        XCTAssertEqual(all.count, 4112)
+        func ordered(_ ascending: Bool) -> [Entry] {
+            all.sorted {
+                if $0.size != $1.size { return ascending ? $0.size < $1.size : $0.size > $1.size }
+                let names = $0.name.compare($1.name, options: .caseInsensitive)
+                return names == .orderedSame ? $0.id < $1.id : names == .orderedAscending
+            }
+        }
+        let orders = [true: ordered(true), false: ordered(false)]
+        func verifyPages(sortCount: Int) throws {
+            for ascending in [true, false] {
+                let expected = try XCTUnwrap(orders[ascending])
+                for offset in [0, 37, 333, 417] {
+                    let request = SearchRequest(sortKey: .size, ascending: ascending, sortEmptyResults: true, limit: 37, offset: offset)
+                    let result = try db.search(request, useMemory: true)
+                    XCTAssertEqual(result.total, all.count)
+                    XCTAssertEqual(result.entries, Array(expected.dropFirst(offset).prefix(37)))
+                    XCTAssertEqual(result.cacheStatistics.sortCount, sortCount)
+                }
+            }
+        }
+        try verifyPages(sortCount: 0)
+        XCTAssertFalse(db.isMemoryIndexLoaded)
+        try db.prepareSearchIndex()
+        try verifyPages(sortCount: 1)
+        for ascending in [true, false] { try db.prepareSearchIndex(sortKey: .size, ascending: ascending) }
+        try verifyPages(sortCount: 3)
+        for ascending in [true, false] {
+            let request = SearchRequest(sortKey: .size, ascending: ascending, sortEmptyResults: true)
+            XCTAssertEqual(try db.search(request, useMemory: true).entries, orders[ascending])
+        }
+        let request = SearchRequest(sortKey: .size, ascending: false, sortEmptyResults: true, limit: 2)
+        let before = try db.search(request, useMemory: true)
+        let added = try tree.add(path: "/!largest", size: .max)
+        let after = try db.search(request, useMemory: true)
+        XCTAssertNotEqual(after.snapshotVersion, before.snapshotVersion)
+        XCTAssertEqual(after.total, before.total + 1)
+        XCTAssertEqual(after.entries.first?.id, added)
+        XCTAssertEqual(after.cacheStatistics.incrementalRefreshes, 1)
+    }
+
+    func testPageSelectionChecksCancellationWhileSorting() throws {
+        let cancellation = SearchCancellation()
+        var comparisons = 0
+        var selected = SortedPage<Int>(SearchRequest(limit: 4096), cancellation: cancellation) { left, right in
+            comparisons += 1
+            if comparisons == 12 { cancellation.cancel() }
+            return left < right
+        }
+        for index in 0..<4096 { try selected.append(index) }
+        XCTAssertThrowsError(try selected.page()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertLessThanOrEqual(comparisons, 1024)
+    }
+
     func testSparseSearchDoesNotAllocateGlobalSortOrders() throws {
         try populate()
         try withIndex { index in

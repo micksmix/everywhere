@@ -43,6 +43,9 @@ macOS may ask for file access again after an update to an ad-hoc build.
 3. Type a filename fragment. **Return** selects the first result; **↑/↓** moves
    through results. Press **Return** again to open, or **Space** for Quick Look.
 
+For faster searches as you type, leave **Settings → Search Performance →
+Keep filename index in memory** on. [Learn how the cache works](docs/USER_GUIDE.md#search-memory-and-database-format).
+
 Bring the window back with the menu bar icon or **⌥Space** while Everywhere is
 running. The shortcut is customizable, and launch at login is optional.
 

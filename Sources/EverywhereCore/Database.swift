@@ -998,7 +998,10 @@ public final class Database: @unchecked Sendable {
             }
             result = try filteredSearch(scopedRequest, useMemory: useMemory)
         } else if request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if request.sortEmptyResults {
+            if request.sortEmptyResults, request.sortKey == .size, memoryRows == nil,
+               let page = try indexedSizePage(request) {
+                result = page
+            } else if request.sortEmptyResults {
                 result = try nameSearch(request, useMemory: useMemory,
                                         parsed: ParsedQuery(groups: [ParsedGroup(terms: [])]))
             } else {
@@ -1385,7 +1388,6 @@ public final class Database: @unchecked Sendable {
     }
 
     private func nameSearch(_ request: SearchRequest, useMemory: Bool, parsed: ParsedQuery? = nil) throws -> SearchResult {
-        let query = NameQuery(request, parsed: parsed)
         if useMemory {
             try refreshMemoryIndex()
             guard let memoryRows else { return SearchResult(entries: [], total: 0, elapsedMS: 0) }
@@ -1398,6 +1400,7 @@ public final class Database: @unchecked Sendable {
             }
             return SearchResult(entries: entries, total: selected.total, elapsedMS: 0)
         }
+        let query = NameQuery(request, parsed: parsed)
         let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries WHERE name != ''"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
@@ -1416,7 +1419,7 @@ public final class Database: @unchecked Sendable {
         return try result(for: &selected)
     }
 
-    private func result(for selected: inout SortedPage) throws -> SearchResult {
+    private func result(for selected: inout SortedPage<BareRow>, total: Int? = nil) throws -> SearchResult {
         try searchCancellation?.check()
         let rows = try selected.page()
         let paths = try materializePaths(ids: rows.map(\.id))
@@ -1424,16 +1427,13 @@ public final class Database: @unchecked Sendable {
             Entry(id: row.id, path: paths[row.id] ?? row.name, name: row.name, isDirectory: row.isDir,
                   size: row.size, modified: Date(timeIntervalSince1970: row.modified))
         }
-        return SearchResult(entries: entries, total: selected.total, elapsedMS: 0)
+        return SearchResult(entries: entries, total: total ?? selected.total, elapsedMS: 0)
     }
 
-    private func makeSortedPage(_ request: SearchRequest) -> SortedPage {
+    private func makeSortedPage(_ request: SearchRequest) -> SortedPage<BareRow> {
         let direction: ComparisonResult = request.ascending ? .orderedAscending : .orderedDescending
         var paths: PathSortIndex?
-        var comparisons = 0
-        return SortedPage(request) { left, right in
-            comparisons += 1
-            if comparisons % 4096 == 0 { try self.searchCancellation?.check() }
+        return SortedPage(request, cancellation: searchCancellation) { left, right in
             let order: ComparisonResult
             switch request.sortKey {
             case .name: order = left.name.compare(right.name, options: .caseInsensitive)
@@ -1455,58 +1455,6 @@ public final class Database: @unchecked Sendable {
         }
     }
 
-    private struct SortedPage {
-        private let offset: Int
-        private let limit: Int
-        private let prefixLimit: Int?
-        private let precedes: (BareRow, BareRow) throws -> Bool
-        private var rows: [BareRow] = []
-        private(set) var total = 0
-
-        init(_ request: SearchRequest, precedes: @escaping (BareRow, BareRow) throws -> Bool) {
-            offset = max(0, request.offset)
-            limit = max(1, min(request.limit, 100_000))
-            prefixLimit = offset <= 16_384 - limit ? offset + limit : nil
-            self.precedes = precedes
-        }
-
-        mutating func append(_ row: BareRow) throws {
-            total += 1
-            guard let prefixLimit, rows.count == prefixLimit else {
-                rows.append(row)
-                return
-            }
-            if total == prefixLimit + 1 {
-                for index in (0..<(rows.count / 2)).reversed() {
-                    try siftDown(from: index)
-                }
-            }
-            if try precedes(row, rows[0]) {
-                rows[0] = row
-                try siftDown(from: 0)
-            }
-        }
-
-        mutating func page() throws -> ArraySlice<BareRow> {
-            guard offset < rows.count else { return [] }
-            try rows.sort(by: precedes)
-            return rows.dropFirst(offset).prefix(limit)
-        }
-
-        private mutating func siftDown(from index: Int) throws {
-            var parent = index
-            while parent < rows.count / 2 {
-                var child = parent * 2 + 1
-                if child + 1 < rows.count, try precedes(rows[child], rows[child + 1]) {
-                    child += 1
-                }
-                guard try precedes(rows[parent], rows[child]) else { break }
-                rows.swapAt(parent, child)
-                parent = child
-            }
-        }
-    }
-
     private func ftsQueryFor(_ request: SearchRequest) -> String? {
         guard !request.useRegex, !request.matchPath else { return nil }
         let parsed = SearchQueryParser.parse(request.text)
@@ -1523,7 +1471,43 @@ public final class Database: @unchecked Sendable {
             .joined(separator: " AND ")
     }
 
-    private func recentItems(_ request: SearchRequest, cte: String = "", predicate: String? = nil) throws -> SearchResult {
+    private func indexedSizePage(_ request: SearchRequest) throws -> SearchResult? {
+        var selected = makeSortedPage(request)
+        guard let prefixLimit = selected.prefixLimit else { return nil }
+        let conditions = visibilityConditions(request)
+        let count = request.includeHidden && request.kind == .all
+            ? "SELECT (SELECT count(*) FROM entries) - (SELECT count(*) FROM entries WHERE parent = 0 AND name = '')"
+            : "SELECT count(*) FROM entries WHERE \(conditions)"
+        let total = try searchCount(count)
+        guard request.offset < total else { return SearchResult(entries: [], total: total, elapsedMS: 0) }
+        let direction = request.ascending ? "ASC" : "DESC"
+        let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries INDEXED BY entries_size WHERE \(conditions) ORDER BY size \(direction)"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
+        }
+        defer { sqlite3_finalize(statement) }
+        var boundary: Int64?
+        while try stepSearch(statement) == SQLITE_ROW {
+            if let boundary, sqlite3_column_int64(statement, 4) != boundary { break }
+            let row = Self.bareRow(statement)
+            try selected.append(row)
+            if selected.total == prefixLimit { boundary = row.size }
+        }
+        return try result(for: &selected, total: total)
+    }
+
+    private func searchCount(_ sql: String) throws -> Int {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
+        }
+        defer { sqlite3_finalize(statement) }
+        _ = try stepSearch(statement)
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    private func visibilityConditions(_ request: SearchRequest, predicate: String? = nil) -> String {
         var conditions = "name != ''"
         if let predicate { conditions += " AND (\(predicate))" }
         if !request.includeHidden {
@@ -1534,6 +1518,11 @@ public final class Database: @unchecked Sendable {
         case .folders: conditions += " AND is_dir = 1"
         case .files: conditions += " AND is_dir = 0"
         }
+        return conditions
+    }
+
+    private func recentItems(_ request: SearchRequest, cte: String = "", predicate: String? = nil) throws -> SearchResult {
+        let conditions = visibilityConditions(request, predicate: predicate)
         let columns = "id, parent, name, is_dir, size, modified"
         let sort = "ORDER BY modified DESC, id DESC"
         let limit = max(1, min(request.limit, 100_000))
@@ -1558,14 +1547,7 @@ public final class Database: @unchecked Sendable {
                 if sqlite3_column_type(statement, 0) != SQLITE_NULL { rows.append(Self.bareRow(statement)) }
             }
         } else {
-            let sql = cte + count
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
-            }
-            defer { sqlite3_finalize(statement) }
-            _ = try stepSearch(statement)
-            total = Int(sqlite3_column_int64(statement, 0))
+            total = try searchCount(cte + count)
         }
         if rows.count < min(limit, max(0, total - offset)) {
             rows = try bareRows(cte + "SELECT \(columns) FROM entries WHERE \(conditions) \(page)")

@@ -102,8 +102,10 @@ to a saved scope, click **Search All Locations** to repeat the query across the
 index with your other search options. On opening, the empty-search view shows
 recently modified items, newest first,
 with the **Date Modified** sort arrow. Click any column heading to sort all indexed
-items by that column; click again to reverse the order. Sorting respects the kind and
-hidden-file filters and applies across all pages. Clearing a query with **×**, or pressing
+items by that column. Click **Size** once for the smallest items or twice for
+the largest. Items with the same size stay in ascending name order either way.
+Sorting respects the kind and hidden-file filters and applies across all pages.
+Clearing a query with **×**, or pressing
 **⌘K** even when the field is empty, restores recent items. Your saved sort column and
 direction are used for typed searches; opening the app starts with recent items.
 
@@ -719,7 +721,8 @@ still use their own caches; this option does not mean zero memory use. Choices a
 immediately and persist across launches.
 
 Typing or clearing a query cancels obsolete work, and only the newest search updates
-the table. Extending a plain query reuses previous matches when safe. Clearing it shows
+the table. Extending a plain query can reuse previous matches. For very broad
+queries, searching the packed names again can be faster. Clearing the search shows
 recently modified items, also loaded in pages. If the index changes between pages,
 the search restarts at its first page so rows from different snapshots are not mixed.
 
@@ -731,13 +734,14 @@ version 4 are replaced on launch; your files are unaffected.
 ### Fast sorting and memory usage
 
 The selected sort order prepares in the background after searches while indexing is
-idle; broad filename searches can also build it on demand. Up to three
-column/direction combinations are kept; less-used orders are released. Selective
-queries usually sort just their matches; Path queries reuse a prepared order when
-available. The first broad query in a new sort order can take
-longer while that order is prepared. Small file changes update existing sort orders.
-Metadata-only changes preserve name and path orders; directory renames rebuild path
-orders. Path preparation uses temporary directory metadata without retaining full paths.
+idle. When you sort by Name or Size, Everywhere can show the first pages of a broad
+search before it finishes sorting the entire index. The match count is exact.
+Everywhere keeps up to three combinations of sort column and direction.
+Selective queries usually sort just their matches. Path searches reuse a prepared
+order when available. The first broad query in a new sort order can take longer.
+Small file changes update existing sort orders. Metadata changes preserve Name and
+Path orders. Renaming a directory rebuilds Path orders using temporary directory
+metadata without retaining full paths.
 
 **Settings → Search Performance** shows indexed cache items, filename-cache
 storage, and fast-sort storage. These figures estimate allocated arrays, excluding

@@ -146,6 +146,24 @@ final class DatabaseTests: XCTestCase {
         }
     }
 
+    func testShortLiteralsDistinguishMaskCollisionsAndPreserveUnicodeEquivalence() throws {
+        for name in ["a!", "0", "P", "p", "n", ".hidden", "note.txt", "a b", "a~b", "a{b", "a_b", "a\tb",
+                     "café", "Cafe\u{301}2", "K", "Kelvin", "İ", "i", "semi;colon", "grave`accent"] {
+            try tree.add(path: "/" + name)
+        }
+        let disk = try makeDatabase()
+        for matchCase in [false, true] {
+            for text in ["p", "P", "0", "n", ".", "a", "_", "{", "~", "\" \"", "k", "K", "i", "İ",
+                         "é", "Cafe\u{301}", "\u{037e}", "\u{1fef}", "p | n", "!p", "a?b"] {
+                let request = SearchRequest(text: text, matchCase: matchCase)
+                let expected = try disk.search(request)
+                let actual = try db.search(request, useMemory: true)
+                XCTAssertEqual(actual.entries, expected.entries, text)
+                XCTAssertEqual(actual.total, expected.total, text)
+            }
+        }
+    }
+
     func testMemorySearchRefreshesAfterInsertDeleteAndClear() throws {
         let removed = try tree.add(path: "/old.pas")
         XCTAssertEqual(try db.search(SearchRequest(text: ".pas"), useMemory: true).total, 1)
