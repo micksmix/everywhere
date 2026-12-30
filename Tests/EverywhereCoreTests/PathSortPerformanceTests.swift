@@ -16,11 +16,36 @@ final class PathSortPerformanceTests: XCTestCase {
         XCTAssertLessThanOrEqual(Double(large.storageBytes) / Double(small.storageBytes), 2.75)
     }
 
-    func testDeepDirectoryRankStorageHasKnownNonlinearGrowth() throws {
+    func testDeepDirectoryRankStorageGrowsNearLinearly() throws {
         let small = try directoryIndex(count: 128, deep: true)
         let large = try directoryIndex(count: 256, deep: true)
-        XCTExpectFailure("Deep directory ranks retain copied ancestor arrays; the near-linear storage budget remains an open performance issue.") {
-            XCTAssertLessThanOrEqual(Double(large.storageBytes) / Double(small.storageBytes), 2.75)
+        XCTAssertLessThanOrEqual(Double(large.storageBytes) / Double(small.storageBytes), 2.75)
+    }
+
+    func testDeepBranchesCompareLikeFullPaths() throws {
+        var directories = [PathSortIndex.Directory(id: 1, parent: 0, name: "")]
+        var prefixes: [Int64: String] = [1: "/"]
+        var nextID = Int64(UInt32.max) + 1
+        for branch in ["Folder", "folder", "Folder-"] {
+            var parent: Int64 = 1
+            var path = "/"
+            for level in 1...129 {
+                let name = level == 1 ? branch : (level == 129 ? "Résumé" : "d")
+                directories.append(PathSortIndex.Directory(id: nextID, parent: parent, name: name))
+                path += name + "/"
+                if [1, 31, 32, 65, 127, 128, 129].contains(level) { prefixes[nextID] = path }
+                parent = nextID
+                nextID += 1
+            }
+        }
+        let index = try PathSortIndex(directories: directories.reversed(), cancellation: nil)
+        for (left, first) in prefixes {
+            for (right, second) in prefixes {
+                for name in ["d-", "d0", "é"] {
+                    let expected = (first + name).compare(second + "d", options: .caseInsensitive)
+                    XCTAssertEqual(index.compare(leftParent: left, leftName: name, rightParent: right, rightName: "d"), expected)
+                }
+            }
         }
     }
 }

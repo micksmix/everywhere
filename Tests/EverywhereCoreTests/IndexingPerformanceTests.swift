@@ -145,11 +145,14 @@ final class IndexingPerformanceTests: XCTestCase {
             try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
             for number in 0..<4 { try write("item-\(number).txt", in: deep) }
         }
+        let timestamp = Date().addingTimeInterval(3600)
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: root.path)
         try index()
         let initial = try cachedItems()
         let deep = root.appendingPathComponent("New/Deep", isDirectory: true)
         try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
         let created = try write("item-new.txt", in: deep, size: 3)
+        try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: root.path)
         let events = (0..<512).map { number in
             FileSystemEvent(path: root.path, id: UInt64(number + 1), flags: UInt32(kFSEventStreamEventFlagItemIsDir))
         }
@@ -172,9 +175,11 @@ final class IndexingPerformanceTests: XCTestCase {
     func testCreateAndModifyStormAcrossTwoParentsDoesNotWalkUnrelatedSubtrees() throws {
         let parents = [root.appendingPathComponent("A", isDirectory: true),
                        root.appendingPathComponent("B", isDirectory: true)]
+        let timestamp = Date().addingTimeInterval(3600)
         for parent in parents {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             for number in 0..<16 { try write("item-old-\(number).txt", in: parent) }
+            try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: parent.path)
         }
         let unrelated = root.appendingPathComponent("Unrelated/Deep", isDirectory: true)
         try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
@@ -184,6 +189,7 @@ final class IndexingPerformanceTests: XCTestCase {
         for parent in parents {
             for number in 0..<4 { try write("item-new-\(number).txt", in: parent) }
             try Data([1, 2, 3]).write(to: parent.appendingPathComponent("item-old-0.txt"))
+            try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: parent.path)
         }
         let createdFlags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated)
         let events = (0..<2048).map { number -> FileSystemEvent in

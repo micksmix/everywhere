@@ -36,6 +36,7 @@ Choose **Everywhere → About Everywhere** for license information and the
 - [Exclude names](#exclude-names)
 - [Pause and resume indexing](#pause-and-resume-indexing)
 - [Manage live updates and startup checks](#manage-live-updates-and-startup-checks)
+- [Refresh filename matches with Spotlight](#refresh-filename-matches-with-spotlight)
 - [Rebuild the index](#rebuild-the-index)
 - [Troubleshoot missing results or shortcuts](#troubleshoot-missing-results-or-shortcuts)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -567,6 +568,9 @@ monitoring after any current scan and startup catch-up finish. This setting is s
 from pausing an active scan and does not cancel or resume that scan or bypass a startup delay.
 
 Monitoring uses macOS file-system notifications rather than repeatedly walking your folders.
+Indexing continues when the search window is closed, minimized or completely
+covered. Everywhere waits until you can see the window again to refresh the list
+for accumulated changes and resume background search preparation.
 Full scans use at most two directory workers, leaving more CPU
 available for other apps. Large first scans can still take time; pause them if needed.
 Ordinary file edits check the changed file directly, without listing every sibling.
@@ -613,6 +617,62 @@ start a new check. Failed live-update batches keep their pending work for retry 
 forcing a new whole-index baseline. A recovery batch that already requires a recursive
 check can repeat that check until its error is fixed.
 
+### Refresh filename matches with Spotlight
+
+**Leave this off if Live Updates keeps your results current.** Spotlight refresh
+adds a background lookup and disk checks to eligible searches. It can help during
+a burst of changes, but some lookups use considerable CPU even when they find
+nothing. [Compare speed and freshness with Spotlight on and off](SEARCH_PERFORMANCE.md#spotlight-on-versus-off-december-2026).
+This switch affects Everywhere only. It leaves macOS Spotlight settings alone.
+
+| What you notice | What to do |
+| --- | --- |
+| A file you just saved appears in macOS Spotlight but is missing or shows an old size in Everywhere. | Try Spotlight refresh, especially during a large sync or build. |
+| You keep **Live Updates** off and want to check individual files as you search. | Turn on Spotlight refresh and leave **Enable indexing** on. |
+| Deleted files still appear, a folder is missing, or many results are stale. | Use [Live Updates](#manage-live-updates-and-startup-checks) or [schedule a full check](#schedule-full-checks). A filename lookup can't repair the whole index. |
+| A network share or disconnected drive is out of date. | [Reconnect the location](#search-disconnected-volumes) and let Everywhere check it. Spotlight refresh skips these locations. |
+
+**Try it with a specific filename**
+
+1. Open **Settings → Indexing → Spotlight** and turn on **Refresh filename matches with Spotlight**. It's off by default. Changing it takes effect without a rebuild.
+2. Leave **Enable indexing** on and wait for startup checks and scans to finish. The lookup runs only while indexing is idle. In **Search**, choose the **All** scope and select **All** or **Files** for the item kind.
+3. For a file named `Invoice-1042.pdf`, type `invoice 1042` and pause. Leave **Aa** off for this example. Avoid ending a fragment with a period, which Spotlight can miss. A distinctive fragment helps because Everywhere checks at most 64 Spotlight matches. This limit doesn't apply to Everywhere's own results.
+4. Once the file appears, try `invoice ext:pdf`. That search skips Spotlight and can find the file because Everywhere saved the update.
+
+**What happens after you type**
+
+Everywhere searches its saved index immediately. After about 350 milliseconds
+without a change, it asks macOS Spotlight for filenames containing all your
+terms, in any order. If Spotlight takes longer than two seconds, Everywhere
+cancels the lookup. You still get the usual results if Spotlight is unavailable,
+behind, or missing the file.
+
+Spotlight supplies paths. Everywhere checks each one on disk, respecting your
+exclusions, **Aa** and **Hidden** settings. It can add a regular file or refresh
+its size, modification date and other indexed metadata. The containing folder
+must already be indexed on an available local or removable drive. Folders and
+symbolic links are skipped. Updates appear in the usual results list and stay
+in the index when you turn the switch off.
+
+The check runs once for the search. Changing the terms or turning the switch
+off cancels a pending lookup. Sorting, scrolling or leaving the same query
+open won't keep checking. Spotlight refresh never removes an entry, so after
+a rename the old name can remain until Everywhere checks the folder.
+
+**Which searches qualify?** Use plain filename fragments or a quoted phrase
+such as `"annual report"`, with at least one term of three or more characters.
+Filters like `invoice ext:pdf`, wildcards like `*.pdf`, OR, negation, restricted
+scopes, **Folders**, **Word**, **Path**, regex and **Structured Search** all skip
+the lookup. Everywhere still runs those searches against its own index.
+
+Spotlight refresh searches filenames only and requires the usual file access.
+For **Tag** and **Last Opened Date** criteria, use the separate
+[Finder metadata setting](#choose-criteria).
+
+The **When to use Spotlight refresh** link below the switch opens this topic.
+See [how the background lookup works](SEARCH_PERFORMANCE.md#spotlight-filename-refresh)
+for technical details.
+
 ### Schedule full checks
 
 Open **Settings… → Indexing → Maintenance → Full checks** and choose **Daily**,
@@ -654,7 +714,8 @@ folders, or investigating persistent missing/stale results.
 3. Check that its folder is covered by Index Locations and not excluded by name.
 4. Confirm that its volume is mounted and the app has permission to read it.
 5. Resume any paused scan and let index preparation finish.
-6. Rebuild if results remain stale. Check **Settings… → Indexing → Maintenance** for an error message.
+6. If macOS Spotlight already finds the file by name, try [refreshing filename matches with Spotlight](#refresh-filename-matches-with-spotlight).
+7. Rebuild if results remain stale. Check **Settings… → Indexing → Maintenance** for an error message.
 
 Hidden results depend on the item's dot-prefixed name. File contents are not searchable.
 Some system locations are skipped by default. The status count is not proof that every

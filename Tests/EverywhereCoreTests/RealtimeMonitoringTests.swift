@@ -279,6 +279,7 @@ final class RealtimeMonitoringTests: XCTestCase {
         let nested = root.appendingPathComponent("a/b")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         try Data([1]).write(to: nested.appendingPathComponent("file.txt"))
+        try db.clear()
         try index()
         let recursive = UInt32(kFSEventStreamEventFlagMustScanSubDirs)
         let commit = try reconcile([

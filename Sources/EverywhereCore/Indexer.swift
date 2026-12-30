@@ -735,7 +735,8 @@ public final class Reconciler: IndexEngine {
         let name = parent == 0 ? path : (path as NSString).lastPathComponent
         guard let row = try db.child(ofParent: parent, name: name), row.id == id else { return }
         let metadata = IndexedMetadata(item: info, path: path, indexFinderMetadata: config.indexFinderMetadata)
-        guard row.metadata != metadata, try config.validateLocation(at: path) else { return }
+        guard row.metadata != metadata || row.modified.timeIntervalSince1970 != Double(Int64(info.modified)),
+              try config.validateLocation(at: path) else { return }
         var updated = IndexRow(id: id, parent: parent, name: name, isDir: true, size: 0, modified: info.modified)
         updated.metadata = metadata
         try db.insert(rows: [updated])

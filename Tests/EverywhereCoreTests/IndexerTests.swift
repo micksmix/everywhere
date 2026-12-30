@@ -57,6 +57,31 @@ final class IndexerTests: XCTestCase {
         XCTAssertTrue(try search("nested-file").isEmpty)
     }
 
+    func testStartingDirectoryModificationTimeRefreshesOnlyWhenWholeSecondsChange() throws {
+        let config = config()
+        try FilesystemIndexer(db: database, config: config).run()
+        let request = SearchRequest(kind: .folders, sortKey: .modified, ascending: false, sortEmptyResults: true)
+        for path in [root.path, root.appendingPathComponent("Docs").path] {
+            let original = try XCTUnwrap(database.search(request, useMemory: true).entries.first { $0.path == path })
+            let modified = original.modified.addingTimeInterval(3600)
+            for (fraction, writes) in [(0.25, 1), (0.75, 0)] {
+                try FileManager.default.setAttributes([.modificationDate: modified.addingTimeInterval(fraction)],
+                                                      ofItemAtPath: path)
+                let generation = database.entryChangeGeneration
+                let reconciler = Reconciler(db: database, config: config, roots: [path],
+                                            skipUnchangedDirs: false, scanKnownSubdirectories: false)
+                try reconciler.run()
+                XCTAssertEqual(reconciler.snapshot.scannedDirectories, 1)
+                XCTAssertEqual(reconciler.snapshot.rows, writes)
+                XCTAssertEqual(database.entryChangeGeneration, generation + UInt64(writes))
+                for memory in [true, false] {
+                    let row = try XCTUnwrap(database.search(request, useMemory: memory).entries.first { $0.id == original.id })
+                    XCTAssertEqual(row.modified, modified)
+                }
+            }
+        }
+    }
+
     func testReplacingFolderWithFilePrunesDescendantsAndCanBecomeFolderAgain() throws {
         let config = config()
         try FilesystemIndexer(db: database, config: config).run()

@@ -63,6 +63,10 @@ public final class IndexSettings: ObservableObject {
         didSet { defaults.set(indexFinderMetadata, forKey: "IndexFinderMetadata") }
     }
 
+    @Published public var spotlightRefresh: Bool {
+        didSet { defaults.set(spotlightRefresh, forKey: "SpotlightRefresh") }
+    }
+
     @Published public var startupDelay: Double {
         didSet { defaults.set(startupDelay, forKey: "IndexStartupDelay") }
     }
@@ -209,6 +213,7 @@ public final class IndexSettings: ObservableObject {
         indexPath = initialIndexPath
         indexingEnabled = defaults.object(forKey: "IndexingEnabled") == nil || defaults.bool(forKey: "IndexingEnabled")
         indexFinderMetadata = defaults.bool(forKey: "IndexFinderMetadata")
+        spotlightRefresh = defaults.bool(forKey: "SpotlightRefresh")
         startupDelay = defaults.object(forKey: "IndexStartupDelay") == nil ? 120 : defaults.double(forKey: "IndexStartupDelay")
         startupDelayUnit = DelayUnit(rawValue: defaults.string(forKey: "IndexStartupDelayUnit") ?? "") ?? .seconds
         fullCheckInterval = FullCheckInterval(rawValue: defaults.string(forKey: "IndexFullCheckInterval") ?? "") ?? .off

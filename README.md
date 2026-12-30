@@ -46,6 +46,13 @@ macOS may ask for file access again after an update to an ad-hoc build.
 For faster searches as you type, leave **Settings → Search Performance →
 Keep filename index in memory** on. [Learn how the cache works](docs/USER_GUIDE.md#search-memory-and-database-format).
 
+**Should I enable Spotlight refresh?** For most people, leave **Live Updates** on
+and Spotlight refresh off. If macOS Spotlight finds new files before Everywhere
+does, or you keep Live Updates off, try **Settings → Indexing → Refresh filename
+matches with Spotlight**. It checks matching files on disk after you pause typing
+and saves any updates to Everywhere's index. The extra checks won't speed up
+searches. [When to use it and how it works](docs/USER_GUIDE.md#refresh-filename-matches-with-spotlight).
+
 Bring the window back with the menu bar icon or **⌥Space** while Everywhere is
 running. The shortcut is customizable, and launch at login is optional.
 

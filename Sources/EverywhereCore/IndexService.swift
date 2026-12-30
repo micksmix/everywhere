@@ -57,7 +57,9 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
     }
 
     @Published public private(set) var countdownSeconds = 0
-    @Published public private(set) var phase: Phase = .idle
+    @Published public private(set) var phase: Phase = .idle {
+        didSet { if phase != .idle { cancelSpotlightRefresh() } }
+    }
     @Published public private(set) var progressRows = 0
     @Published public private(set) var progressStats = IndexerStats()
     @Published public private(set) var isPaused = false
@@ -79,6 +81,10 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
     private var preparationControl: IndexingControl?
     private var preparationRebuild = false
     var mountedVolumesProvider: @Sendable () -> [IndexedVolume.Mount] = { IndexedVolume.mountedVolumes() }
+    var spotlightQuery: SpotlightSearching = SpotlightQuery()
+    private var spotlightSearch: SpotlightSearch?
+    private var spotlightCancellation: SearchCancellation?
+    private var spotlightSettingsSubscription: AnyCancellable?
 
     public enum LaunchAccessState: Equatable {
         case unchecked
@@ -130,6 +136,11 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
         locationSettingsSubscription = settings.$locations.dropFirst()
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.refreshLocationAvailability() }
+        spotlightSettingsSubscription = settings.$spotlightRefresh.combineLatest(settings.$indexingEnabled)
+            .dropFirst()
+            .sink { [weak self] enabled, indexing in
+                if !enabled || !indexing { self?.cancelSpotlightRefresh() }
+            }
         settingsMutationSubscription = Publishers.MergeMany([
             settings.$locations.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$roots.dropFirst().map { _ in () }.eraseToAnyPublisher(),
@@ -139,7 +150,10 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
             settings.$excludedFolders.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$builtInExcludedFolders.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             settings.$builtInExcludedDirectoryNames.dropFirst().map { _ in () }.eraseToAnyPublisher()
-        ]).sink { [weak self] _ in self?.invalidateLocationPreparation() }
+        ]).sink { [weak self] _ in
+            self?.cancelSpotlightRefresh()
+            self?.invalidateLocationPreparation()
+        }
         refreshLocationAvailability()
     }
 
@@ -159,6 +173,70 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
 
     public func isAvailable(path: String) -> Bool {
         locationStatus(for: path)?.isAvailable ?? true
+    }
+
+    private func cancelSpotlightRefresh() {
+        guard let spotlightCancellation else { return }
+        spotlightCancellation.cancel()
+        self.spotlightCancellation = nil
+        spotlightSearch = nil
+        spotlightQuery.cancel()
+    }
+
+    public func refreshFromSpotlight(for request: SearchRequest) {
+        guard started, settings.spotlightRefresh, settings.indexingEnabled, automaticIndexingAllowed,
+              phase == .idle, !isPaused, !reconciliationState.baselineFailed,
+              launchAccessState == .ready, !settings.needsLocationSetup,
+              let search = SpotlightSearch(request) else { return cancelSpotlightRefresh() }
+        guard search != spotlightSearch else { return }
+        cancelSpotlightRefresh()
+        let cancellation = SearchCancellation()
+        spotlightCancellation = cancellation
+        spotlightSearch = search
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self] in
+            guard let self, !cancellation.isCancelled else { return }
+            var config = self.makeConfig()
+            let roots = self.locationStatuses.filter {
+                $0.isConfiguredRoot && $0.isAvailable && $0.kind != .network && !config.ignores(path: $0.path)
+            }.map(\.path)
+            guard !roots.isEmpty else { return }
+            let excluded = self.locationStatuses.filter { !$0.isAvailable || $0.kind == .network }.map(\.path)
+            config.roots = roots
+            self.spotlightQuery.start(search, roots: roots) { [weak self, config] paths in
+                guard !paths.isEmpty, !cancellation.isCancelled else { return }
+                self?.applySpotlightMatches(paths, search: search, config: config, excluding: excluded, cancellation: cancellation)
+            }
+        }
+    }
+
+    private func applySpotlightMatches(_ paths: [String], search: SpotlightSearch, config: IndexConfig, excluding: [String],
+                                       cancellation: SearchCancellation) {
+        indexingQueue.async { [weak self, database, changesQueue] in
+            guard !cancellation.isCancelled else { return }
+            var config = config.preparingFilesystemPaths()
+            config.skipPathPrefixes += excluding
+            let verified = search.verifiedPaths(paths, config: config, cancellation: cancellation)
+            guard !verified.isEmpty, !cancellation.isCancelled else { return }
+            do {
+                let changed = try changesQueue.sync {
+                    let reconciler = FileChangeReconciler(db: database, config: config)
+                    try reconciler.run(paths: verified, source: .spotlight, isCancelled: { cancellation.isCancelled })
+                    return reconciler.snapshot.rows > 0 && !cancellation.isCancelled
+                }
+                guard changed else { return }
+                let count = try database.count()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !cancellation.isCancelled else { return }
+                    self.indexedRows = count
+                    self.indexRevision += 1
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !cancellation.isCancelled else { return }
+                    self.lastError = "Could not refresh Spotlight matches: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     public func noteFilesTrashed(at paths: [String], completion: @escaping () -> Void = {}) {
@@ -237,6 +315,7 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
     }
 
     deinit {
+        cancelSpotlightRefresh()
         countdownTimer?.invalidate()
         maintenanceTimer?.invalidate()
         locationTimer?.invalidate()
@@ -435,6 +514,7 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
         }
         statuses.sort { $0.path.count > $1.path.count }
         if locationStatuses != statuses {
+            cancelSpotlightRefresh()
             locationStatuses = statuses
             indexRevision += 1
         }
@@ -703,10 +783,12 @@ public final class IndexService: ObservableObject, @unchecked Sendable {
             guard control.waitUntilRunning() else { return }
             let progress: @Sendable (IndexerStats) -> Void = { [weak self] stats in
                 DispatchQueue.main.async { [weak self] in
-                    guard !control.isCancelled else { return }
-                    self?.progressRows = stats.rows
-                    self?.progressStats = stats
-                    self?.indexRevision += 1
+                    guard let self, !control.isCancelled else { return }
+                    if stats.rows != self.progressStats.rows || stats.deleted != self.progressStats.deleted {
+                        self.indexRevision += 1
+                    }
+                    self.progressRows = stats.rows
+                    self.progressStats = stats
                 }
             }
             do {

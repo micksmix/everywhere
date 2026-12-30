@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
                                                name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowVisibilityChanged(_:)),
+                                               name: NSWindow.didChangeOcclusionStateNotification, object: nil)
     }
 
     deinit {
@@ -48,12 +50,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = notification.object as? NSWindow,
               window.canBecomeMain, window.isVisible, NSApp.windows.contains(window) else { return }
         closingWindows.remove(window)
+        if window === mainWindow { viewModel?.setResultsVisible(true) }
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    }
+
+    @objc private func windowVisibilityChanged(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        viewModel?.setResultsVisible(window.occlusionState.contains(.visible) && !closingWindows.contains(window))
     }
 
     @objc private func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.canBecomeMain else { return }
         closingWindows.add(window)
+        if window === mainWindow { viewModel?.setResultsVisible(false) }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let hasOpenWindow = NSApp.windows.contains {
@@ -138,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.identifier = NSUserInterfaceItemIdentifier("EverywhereMainWindow")
         installTitlebarIdentity(in: window)
         mainWindow = window
+        viewModel?.setResultsVisible(window.occlusionState.contains(.visible))
         if window.isVisible && NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }

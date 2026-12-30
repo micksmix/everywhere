@@ -111,8 +111,10 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     private var searchInFlight = false
     private var isMovingToTrash = false
     private var pendingIndexRefresh = false
+    private var resultsVisible = true
     private var memorySubscription: AnyCancellable?
     private var metadataSubscription: AnyCancellable?
+    private var spotlightSubscription: AnyCancellable?
     private var changeSubscription: AnyCancellable?
     private var indexSubscription: AnyCancellable?
     private var scopeSubscription: AnyCancellable?
@@ -152,6 +154,13 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
             .sink { [weak self] _ in
                 guard let self, self.isStructuredSearch, self.structuredSearch.needsFinderMetadata else { return }
                 self.scheduleSearch()
+            }
+        spotlightSubscription = indexService.settings.$spotlightRefresh
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self, enabled else { return }
+                self.indexService.refreshFromSpotlight(for: self.currentRequest())
             }
         changeSubscription = indexService.$indexRevision
             .dropFirst()
@@ -280,8 +289,20 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         )
     }
 
+    func setResultsVisible(_ visible: Bool) {
+        guard visible != resultsVisible else { return }
+        resultsVisible = visible
+        if !visible {
+            cancelMemoryPreparation()
+        } else if pendingIndexRefresh {
+            refreshIndexResults()
+        } else {
+            prepareMemorySearch()
+        }
+    }
+
     private func refreshIndexResults() {
-        if searchInFlight {
+        if !resultsVisible || searchInFlight {
             pendingIndexRefresh = true
         } else {
             scheduleSearch()
@@ -294,7 +315,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         indicatorTask = nil
         if showsSearchIndicator { showsSearchIndicator = false }
         if pendingIndexRefresh {
-            scheduleSearch()
+            refreshIndexResults()
         } else {
             prepareMemorySearch()
         }
@@ -307,7 +328,7 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
     }
 
     private func prepareMemorySearch() {
-        guard AppPreferences.shared.keepSearchIndexInMemory, warmTask == nil, !searchInFlight,
+        guard resultsVisible, AppPreferences.shared.keepSearchIndexInMemory, warmTask == nil, !searchInFlight,
               indexService.phase == .idle || indexService.phase == .waiting else { return }
         let cancellation = SearchCancellation()
         warmCancellation = cancellation
@@ -356,6 +377,9 @@ final class ContentViewModel: ObservableObject, @unchecked Sendable {
         let generation = searchGeneration
         var request = offset == 0 ? currentRequest() : displayedRequest
         request.offset = offset
+        if offset == 0 && indexService.settings.spotlightRefresh {
+            indexService.refreshFromSpotlight(for: request)
+        }
         let missingMetadata = request.structured?.needsFinderMetadata == true && !indexService.settings.indexFinderMetadata
         let started = CFAbsoluteTimeGetCurrent()
         let db = database

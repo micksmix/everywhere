@@ -2,6 +2,26 @@ import XCTest
 @testable import EverywhereCore
 
 final class IndexedRootSynchronizationTests: XCTestCase {
+    func testUnchangedRootsKeepSearchSnapshotAndIncrementalUpdates() throws {
+        try fixture { database in
+            let tree = TestTree(db: database, rootPath: "/base")
+            try tree.add(path: "/base/first.txt")
+            try TestTree(db: database, rootPath: "/extra").add(path: "/extra/second.txt")
+            let request = SearchRequest(text: ".txt")
+            let original = try database.search(request, useMemory: true)
+            let generation = database.entryChangeGeneration
+            try database.synchronizeIndexedRoots(roots: ["/extra", "/base/", "/base/child"], previousRoots: ["/base", "/extra"])
+            XCTAssertEqual(database.entryChangeGeneration, generation)
+            let unchanged = try database.search(request, useMemory: true)
+            XCTAssertEqual(unchanged.snapshotVersion, original.snapshotVersion)
+            try tree.add(path: "/base/third.txt")
+            let updated = try database.search(request, useMemory: true)
+            XCTAssertEqual(updated.total, 3)
+            XCTAssertEqual(updated.cacheStatistics.fullLoads, original.cacheStatistics.fullLoads)
+            XCTAssertEqual(updated.cacheStatistics.incrementalRefreshes, original.cacheStatistics.incrementalRefreshes + 1)
+        }
+    }
+
     func testNarrowingRootPromotesDescendantAndRemovesObsoleteSiblings() throws {
         try fixture { database in
             let tree = TestTree(db: database, rootPath: "/base")

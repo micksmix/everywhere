@@ -89,6 +89,7 @@ struct SettingsView: View {
         case .indexing:
             indexingSection
             liveUpdatesSection
+            spotlightSection
             maintenanceSection
         case .locations: rootsSection
         case .exclusions:
@@ -352,6 +353,23 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Keeps the index in sync using file system events. The switch saves your choice immediately; monitoring changes take effect after any current scan and startup catch-up finish. The status bar's Live indicator shows when monitoring is running.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+        }
+    }
+
+    private var spotlightSection: some View {
+        Section {
+            Toggle("Refresh filename matches with Spotlight", isOn: $settings.spotlightRefresh)
+                .disabled(!settings.indexingEnabled)
+        } header: {
+            Text("Spotlight")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Leave this off if Live Updates keeps results current. If new files appear in Spotlight first, Everywhere can check up to 64 matches on disk after you pause typing a filename. This also works with Live Updates off.")
+                Button("When to use Spotlight refresh", action: AppHelp.showSpotlightRefresh)
+                    .buttonStyle(.link)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)

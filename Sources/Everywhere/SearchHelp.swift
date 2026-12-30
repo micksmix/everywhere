@@ -100,6 +100,8 @@ enum AppHelp {
 
     static func showStructuredSearch() { open(anchor: "structured-search") }
 
+    static func showSpotlightRefresh() { open(anchor: "refresh-filename-matches-with-spotlight") }
+
     private static func open(anchor: String?) {
         if let folder = Bundle.main.object(forInfoDictionaryKey: "CFBundleHelpBookFolder") as? String,
            let resources = Bundle.main.resourceURL,

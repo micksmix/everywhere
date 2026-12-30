@@ -4,6 +4,46 @@ import XCTest
 
 final class SearchFeedbackTests: XCTestCase {
     @MainActor
+    func testHiddenWindowDefersIndexRefreshUntilVisible() async throws {
+        let suite = "EverywhereHiddenResults.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defaults.set(directory.appendingPathComponent("db/index.sqlite").path, forKey: "IndexDatabasePath")
+        let settings = IndexSettings(defaults: defaults)
+        settings.indexingEnabled = false
+        settings.roots = [root.path]
+        let database = try Database(path: settings.indexPath)
+        let tree = TestTree(db: database, rootPath: root.path)
+        let removed = root.appendingPathComponent("removed.txt").path
+        try tree.add(path: removed)
+        let service = IndexService(settings: settings, database: database)
+        let model = ContentViewModel(database: database, indexService: service, defaults: defaults)
+        model.searchText = "txt"
+        await waitForCurrentResults(in: model)
+        let generation = model.resultsGeneration
+        model.setResultsVisible(false)
+        try tree.add(path: root.appendingPathComponent("added.txt").path)
+        let reconciled = expectation(description: "Index updated while the results are hidden")
+        service.noteFilesTrashed(at: [removed]) { reconciled.fulfill() }
+        await fulfillment(of: [reconciled], timeout: 5)
+        let unnecessary = expectation(description: "No intermediate search")
+        unnecessary.isInverted = true
+        let subscription = model.$resultsAreCurrent.filter { !$0 }.sink { _ in unnecessary.fulfill() }
+        await fulfillment(of: [unnecessary], timeout: 0.7)
+        subscription.cancel()
+        XCTAssertEqual(model.resultsGeneration, generation)
+        XCTAssertEqual(model.results.map(\.name), ["removed.txt"])
+        model.setResultsVisible(true)
+        await waitForCurrentResults(in: model)
+        XCTAssertEqual(model.resultsGeneration, generation + 1)
+        XCTAssertEqual(model.results.map(\.name), ["added.txt"])
+    }
+
+    @MainActor
     func testStructuredModeKeepsDraftsIndependentAndPagesOneSnapshot() async throws {
         let suite = "EverywhereStructuredMode.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

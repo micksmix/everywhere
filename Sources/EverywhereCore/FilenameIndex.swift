@@ -381,6 +381,9 @@ final class FilenameIndex {
             reuse = false
         } else if identical {
             matches = previousMatches
+        } else if parsed.isEmpty, filteredGroups != nil, request.kind == .all, request.includeHidden {
+            matches = idOrder
+            reuse = false
         } else if !reuse, let selected = try selectNameRuns(request: request, cancellation: cancellation, matchesName: { row, name in
             (!row.isASCII || query.mayMatch(mask: row.mask)) && query.matches(bytes: name, isASCII: row.isASCII)
         }) {
@@ -485,25 +488,41 @@ final class FilenameIndex {
         let groups: [FilterQuery.Group]
         let folderFilters: [[FolderScope.Filter]]
         let queries: [NameQuery]
-        let needsName: [Bool]
         let namesMatchEveryGroup: Bool
 
         init(groups: [FilterQuery.Group], folderFilters: [[FolderScope.Filter]], request: SearchRequest, namesAlreadyMatched: Bool) {
             self.groups = groups
             self.folderFilters = folderFilters
             queries = groups.map { NameQuery(request, parsed: ParsedQuery(groups: [ParsedGroup(terms: $0.terms)])) }
-            needsName = groups.map { $0.filters.contains { if case .extensions = $0.predicate { return true }; return false } }
             namesMatchEveryGroup = namesAlreadyMatched && groups.allSatisfy { $0.terms == groups.first?.terms }
         }
 
+        private func fileExtension(_ row: Row, bytes: UnsafeBufferPointer<UInt8>) -> String {
+            let name = bytes[row.nameOffset..<(row.nameOffset + Int(row.nameLength))]
+            let period = UInt8(ascii: ".")
+            if row.isASCII && row.parent != 0 && name.first != period {
+                guard let dot = name.lastIndex(of: period) else { return "" }
+                let suffix = name[(dot + 1)...]
+                if suffix.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) {
+                    return String(decoding: suffix, as: UTF8.self).lowercased()
+                }
+            }
+            return (String(decoding: name, as: UTF8.self) as NSString).pathExtension.lowercased()
+        }
+
         func matches(_ row: Row, bytes: UnsafeBufferPointer<UInt8>) -> Bool {
-            var name: String?
+            var suffix: String?
             for (groupIndex, group) in groups.enumerated() {
                 guard folderFilters.isEmpty || folderFilters[groupIndex].allSatisfy({ $0.matches(id: row.id, parent: row.parent) }) else { continue }
-                if needsName[groupIndex], name == nil {
-                    name = String(decoding: bytes[row.nameOffset..<(row.nameOffset + Int(row.nameLength))], as: UTF8.self)
-                }
-                guard group.filters.allSatisfy({ $0.matches(name: name ?? "", isDirectory: row.isDirectory, size: row.size, modified: row.modified) }) else { continue }
+                guard group.filters.allSatisfy({ filter in
+                    if case .extensions(let extensions) = filter.predicate {
+                        guard !row.isDirectory else { return filter.negated }
+                        let value = suffix ?? fileExtension(row, bytes: bytes)
+                        suffix = value
+                        return extensions.contains(value) != filter.negated
+                    }
+                    return filter.matches(name: "", isDirectory: row.isDirectory, size: row.size, modified: row.modified)
+                }) else { continue }
                 if !group.terms.isEmpty && !namesMatchEveryGroup {
                     let query = queries[groupIndex]
                     if row.isASCII && !query.mayMatch(mask: row.mask) { continue }
@@ -623,12 +642,10 @@ final class FilenameIndex {
             for ordering in recentOrders where ordering.key == .path { sortOrders[ordering] = nil }
             recentOrders.removeAll { $0.key == .path }
         }
-        var touched = Set<UInt32>()
         var live: [UInt32] = []
         for (offset, id) in changedIDs.enumerated() {
             if offset % 256 == 0 { try cancellation?.check() }
             let existing = positions[id]
-            if let existing { touched.insert(existing) }
             guard let replacement = replacements[id], !replacement.name.isEmpty else {
                 if let existing {
                     let old = rows[existing]
@@ -661,13 +678,32 @@ final class FilenameIndex {
                 rows.append(row)
             }
         }
-        if idsChanged {
-            var unchanged: [UInt32] = []
-            for (offset, index) in idOrder.enumerated() {
-                if offset % 1024 == 0 { try cancellation?.check() }
-                if !touched.contains(index) { unchanged.append(index) }
+        var touched: [UInt64] = []
+        func retainingUnchanged(_ order: [UInt32]) throws -> [UInt32] {
+            guard !positions.isEmpty else { return order }
+            if touched.isEmpty {
+                touched = [UInt64](repeating: 0, count: (rows.count + 63) / 64)
+                for (offset, index) in positions.values.enumerated() {
+                    if offset % 1024 == 0 { try cancellation?.check() }
+                    touched[index / 64] |= UInt64(1) << (index % 64)
+                }
             }
-            idOrder = try merged(unchanged, live.sorted { rows[$0].id < rows[$1].id }, cancellation: cancellation) { rows[$0].id < rows[$1].id }
+            var retained: [UInt32] = []
+            retained.reserveCapacity(order.count - positions.count)
+            for (offset, index) in order.enumerated() {
+                if offset % 1024 == 0 { try cancellation?.check() }
+                if touched[index / 64] & (UInt64(1) << (index % 64)) == 0 { retained.append(index) }
+            }
+            return retained
+        }
+        if idsChanged {
+            let sorted = live.sorted { rows[$0].id < rows[$1].id }
+            try cancellation?.check()
+            if positions.isEmpty, let first = sorted.first, let last = idOrder.last, rows[last].id < rows[first].id {
+                idOrder.append(contentsOf: sorted)
+            } else {
+                idOrder = try merged(retainingUnchanged(idOrder), sorted, cancellation: cancellation) { rows[$0].id < rows[$1].id }
+            }
         }
         for ordering in recentOrders {
             let orderChanged: Bool
@@ -680,11 +716,7 @@ final class FilenameIndex {
             }
             guard orderChanged else { continue }
             guard let previous = sortOrders[ordering] else { continue }
-            var retained: [UInt32] = []
-            for (offset, index) in previous.enumerated() {
-                if offset % 1024 == 0 { try cancellation?.check() }
-                if !touched.contains(index) { retained.append(index) }
-            }
+            let retained = try retainingUnchanged(previous)
             let sorted = try sortedIndices(live, ordering: ordering, cancellation: cancellation, pathIndex: pathIndex, reuseNameOrder: false)
             let paths = ordering.key == .path ? try pathIndex() : nil
             let order = try merged(retained, sorted, cancellation: cancellation) { less($0, $1, ordering: ordering, paths: paths) }
@@ -880,12 +912,22 @@ final class FilenameIndex {
     }
 
     private func merged(_ left: [UInt32], _ right: [UInt32], cancellation: SearchCancellation?, less: (UInt32, UInt32) -> Bool) throws -> [UInt32] {
+        if right.isEmpty { return left }
+        if left.isEmpty { return right }
         var result: [UInt32] = []
         result.reserveCapacity(left.count + right.count)
         var a = 0
         var b = 0
         while a < left.count || b < right.count {
-            if result.count % 1024 == 0 { try cancellation?.check() }
+            if result.count % 1024 == 0 {
+                try cancellation?.check()
+                let end = min(a + 1024, left.count)
+                if a < end && (b == right.count || less(left[end - 1], right[b])) {
+                    result.append(contentsOf: left[a..<end])
+                    a = end
+                    continue
+                }
+            }
             if b == right.count || (a < left.count && less(left[a], right[b])) {
                 result.append(left[a]); a += 1
             } else {

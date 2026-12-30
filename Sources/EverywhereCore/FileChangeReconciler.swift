@@ -1,7 +1,12 @@
 import Foundation
 
 final class FileChangeReconciler: IndexEngine {
-    func run(paths: [String], isCancelled: @escaping @Sendable () -> Bool) throws {
+    enum Source {
+        case filesystem
+        case spotlight
+    }
+
+    func run(paths: [String], source: Source = .filesystem, isCancelled: @escaping @Sendable () -> Bool) throws {
         var parents: [String: Int64] = [:]
         var fallback: [String: Bool] = [:]
         var deletes: [Int64] = []
@@ -15,12 +20,14 @@ final class FileChangeReconciler: IndexEngine {
                 parentID = cached
             } else if let ancestor = try db.indexedDirectoryAncestor(path: parent, roots: config.roots) {
                 guard ancestor.path == parent else {
+                    if source == .spotlight { continue }
                     fallback[ancestor.path] = fallback[ancestor.path] ?? false
                     continue
                 }
                 parentID = ancestor.id
                 parents[parent] = parentID
             } else {
+                if source == .spotlight { continue }
                 if let root = config.roots.filter({ IndexedVolume.contains($0, path) })
                     .min(by: { $0.count < $1.count }) {
                     fallback[root] = fallback[root] ?? false
@@ -32,6 +39,7 @@ final class FileChangeReconciler: IndexEngine {
             bump { $0.scannedItems += 1 }
             guard let info = Walk.lstatInfo(path, name: name) else {
                 let error = errno
+                if source == .spotlight { continue }
                 guard try config.validateLocation(at: parent) else { continue }
                 guard error == ENOENT || error == ENOTDIR else {
                     bump { $0.skipped += 1 }
@@ -51,6 +59,7 @@ final class FileChangeReconciler: IndexEngine {
                 }
                 continue
             }
+            if source == .spotlight && (!info.isRegular || row?.isDirectory == true) { continue }
             if info.isDir {
                 fallback[parent] = true
                 continue

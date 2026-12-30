@@ -630,6 +630,27 @@ final class DatabaseTests: XCTestCase {
         }
     }
 
+    func testRecentPagesCountNamedRootsAndMaterializeSharedParents() throws {
+        let custom = TestTree(db: db, rootPath: "/Volumes/Photos")
+        try custom.add(path: "/Volumes/Photos/2026/report.txt", modified: 10)
+        try custom.add(path: "/Volumes/Photos/2026/.hidden", modified: 20)
+        try tree.add(path: "/report.txt", modified: 30)
+        let expected = ["/Volumes/Photos", "/report.txt", "/Volumes/Photos/2026/.hidden",
+                        "/Volumes/Photos/2026/report.txt", "/Volumes/Photos/2026"]
+        for memory in [false, true] {
+            for offset in 0...expected.count {
+                let result = try db.search(SearchRequest(limit: 2, offset: offset), useMemory: memory)
+                XCTAssertEqual(result.total, expected.count)
+                XCTAssertEqual(result.entries.map(\.path), Array(expected.dropFirst(offset).prefix(2)))
+            }
+            XCTAssertEqual(try db.search(SearchRequest(includeHidden: false), useMemory: memory).total, 4)
+            XCTAssertEqual(try db.search(SearchRequest(kind: .folders), useMemory: memory).total, 2)
+            let request = SearchRequest(text: "report.txt")
+            XCTAssertEqual(Set(try db.search(request, useMemory: memory).entries.map(\.path)),
+                           ["/report.txt", "/Volumes/Photos/2026/report.txt"])
+        }
+    }
+
     func testEmptyQueryColumnSortingIncludesAllMatchesAcrossPages() throws {
         try tree.add(path: "/zeta/Alpha.txt", size: 40, modified: 20)
         try tree.add(path: "/alpha/Zulu.txt", size: 10, modified: 30)

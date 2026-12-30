@@ -726,7 +726,7 @@ Run the small committed regression suites with:
 make test-performance
 ```
 
-This runs release-mode XCTest filtered to `PerformanceTests`. All 27 tests also run
+This runs release-mode XCTest filtered to `PerformanceTests`. These tests also run
 with `make test`. They use isolated temporary databases and filesystem trees.
 Budgets constrain observable work and estimated allocated storage. The focused
 suites took about 2.6 seconds excluding compilation on this Mac in December 2026.
@@ -751,8 +751,9 @@ suites took about 2.6 seconds excluding compilation on this Mac in December 2026
   pending-overflow recovery across two roots. Fixtures contain at most 192 files and
   do not sleep or start FSEvents streams.
 - [Directory-rank regressions](../Tests/EverywhereCoreTests/PathSortPerformanceTests.swift)
-  compare storage when doubling wide/deep directory counts. Wide storage must grow
-  by at most 2.75 times. Deep storage currently exceeds that budget, as detailed below.
+  limit estimated storage growth to 2.75 times when doubling the directory count
+  for both siblings and a deep chain. They also compare deep branches with full
+  path strings, including case differences, punctuation and Unicode.
 
 ### Measured search fixes
 
@@ -801,39 +802,224 @@ in a disposable `LocalPerformanceProfileTests` XCTest class and run
 `swift test -c release --filter LocalPerformanceProfileTests`,
 keeping fixture setup and cache preparation outside the timed search loops.
 
-### Open hotspots with executable budgets
+### Recent items and result paths, December 2026
 
-The deep-directory test uses **strict `XCTExpectFailure`** around only its currently
-unmet storage budget. Fixture setup and correctness remain ordinary assertions. Once a
-fix meets the budget, XCTest reports an unexpected success until the annotation is
-removed. The former regex-pagination expected failure is now a passing regression test.
+A short sample of the running 1.19.0 app during filesystem activity showed repeated
+time in the recent-items count and in filename-cache updates. The default empty
+search now uses SQLite's unfiltered count and subtracts the empty-name root.
+Filtered searches still count their exact matches. Each page resolves the paths of
+distinct parents once, then appends the names already selected. Match Path scans
+reuse a prepared recursive statement and up to 4,096 directory prefixes within a
+search. Automatic refreshes wait while the main window is hidden or fully covered.
 
-1. **Deep directory-rank storage is quadratic.** Each node retains its complete
-   ancestor-ID array. Doubling a chain from 128 to 256 directories grows estimated
-   storage 3.69 times, exceeding the 2.75-times near-linear budget. A separate disposable
-   release profile constructed the same number of directories as either siblings or a
-   chain, one warm-up plus five runs per case:
+A disposable Swift harness compared `c410b04` with these changes using
+`swiftc -O -whole-module-optimization`. It created 2,000 folders named
+`batch-<number>` under `/Users/demo/Documents/Projects/reports` with 100 files
+each, named `report-0000-00.txt` through `report-1999-99.txt`. Each batch was
+inserted immediately after its directory. A second layout inserted all 10,000
+directories before their 20 files each. Both used isolated databases, a prepared
+filename cache and Name order, exact totals and a page limit of 200.
 
-   | Directory count | Wide construction | Deep construction | Wide storage | Deep storage |
-   | --- | ---: | ---: | ---: | ---: |
-   | 256 | 0.67 ms | 0.60 ms | 36,226 B | 418,738 B |
-   | 512 | 1.40 ms | 1.62 ms | 72,578 B | 1,602,482 B |
-   | 1,024 | 2.90 ms | 4.54 ms | 145,306 B | 6,263,754 B |
-   | 2,048 | 6.31 ms | 14.86 ms | 291,738 B | 24,762,314 B |
+Each range covers the medians of two runs, reversing the order of the versions
+in the second run. Each run used one warm-up and 11 timed searches. These are
+warm search times excluding indexing, rendering and the optional Spotlight query.
 
-   These are the index's allocated-array estimates, not process RSS or all temporary
-   allocations. Per-search release limits lifetime, not peak memory. A fix needs a
-   shared ancestry representation that preserves raw-path/Unicode ordering.
-2. **Resolved: repeated regex matching across pages and sorts.** Four unchanged 64-row
-   pages over 256 distinct eligible filenames, plus repeated sort changes, now perform
-   exactly 256 regex evaluations in total. Completed regex candidates share the existing
-   single-query cache; empty matches are reusable too. Changed filters, queries, or index
-   contents invalidate reuse, and cancellation cannot publish partial candidates.
+| Search | Matches | Before | After |
+| --- | ---: | ---: | ---: |
+| Empty, first page | 202,005 | 8.18–8.29 ms | 0.20–0.21 ms |
+| Empty, offset 2,000 | 202,005 | 8.44–8.62 ms | 0.64–0.65 ms |
+| Repeated `report-`, two parents on the page | 200,000 | 1.03–1.05 ms | 0.10–0.11 ms |
+| Repeated `-21.txt`, 200 parents on the page | 2,000 | 1.15–1.18 ms | 1.01 ms |
+| Match Path `batch-113/report`, 2,000 directories | 100 | 118–120 ms | 90–91 ms |
+| Match Path `batch-113/report`, 10,000 directories | 20 | 247–252 ms | 177–178 ms |
 
-Further profiling candidates, not resolved or given timing guarantees here: cached
-metadata sort orders still merge over the full order during small patches, including
-some changes irrelevant to their comparator; change-journal overflow boundaries and
-ancestor lookup under deep event storms need larger controlled profiles. Cancellation
+### Spotlight filename refresh
+
+The timings above measure searches of Everywhere's own index. The optional
+[Spotlight refresh](USER_GUIDE.md#refresh-filename-matches-with-spotlight) runs
+separately and can add disk reads, index writes and a second search. Its cost
+depends on Spotlight coverage and how many candidates need verification.
+
+For the first page of an eligible search, `IndexService` waits 350 ms for typing
+to settle. `SpotlightSearch` accepts a single group of positive filename terms
+in a query of at most 255 UTF-8 bytes. It combines substring tests on
+`kMDItemFSName` with AND. A one-shot `MDQuery` runs on a background queue scoped
+to available, non-network index roots. The two-second timeout applies to the
+query itself. The 64-result limit applies before filtering and deduplication.
+
+Everywhere reads only `kMDItemPath` from each hit, checks the resolved path
+against the configured roots and exclusions, and rechecks the filename.
+`FileChangeReconciler` reads current metadata from disk for regular files with
+an indexed parent. It skips missing paths without deleting rows, scanning
+folders or advancing the FSEvents cursor. If it inserts or updates rows,
+`indexRevision` triggers a normal search so sorting, totals and paging all
+come from the same index. Spotlight supplies no separate result list.
+
+#### Spotlight on versus off, December 2026
+
+**Leave Spotlight refresh off for routine use.** The initial results arrived
+at nearly the same speed either way. Once typing stopped, some queries caused
+substantial background CPU use in macOS. The main benefit was seeing changes
+sooner during bursts of file activity.
+
+An optimized Swift harness on an Apple M1 running macOS 27.2.1 used the
+production search model, index service, FSEvents and native Spotlight. The
+overhead test used two isolated, warm indexes with 104 real files, their root
+and 100,000 additional synthetic file rows each. It alternated which setting
+went first. Timing started before setting the query text and ended when the
+model marked results current, before drawing the table.
+
+| Rapid query changes, 300 pairs | Off | On |
+| --- | ---: | ---: |
+| Median time to first results | 1.27 ms | 1.31 ms |
+| 95th percentile | 2.05 ms | 2.19 ms |
+
+During rapid changes each model received new text about every 40 ms, well
+inside the 350 ms delay. No Spotlight lookup completed during these trials.
+For settled searches we kept each query open for about 1.5 seconds per side,
+with Live Updates on and no file changes. Across 72 pairs, median time to
+first results was 1.40 ms off and 1.33 ms on.
+
+The following medians cover 12 pairs per row using plain alphanumeric terms.
+CPU columns show the median of each pair's on-minus-off difference. Lookup
+time excludes the initial 350 ms delay and subsequent file checks.
+
+| Spotlight candidates | Native lookup | Extra app CPU | Extra macOS metadata CPU |
+| --- | ---: | ---: | ---: |
+| 0 | 346 ms | 1.7 ms | 1.54 s |
+| 1 | 342 ms | 2.3 ms | 1.55 s |
+| 64 of 96 matches | 9 ms | 8.8 ms | Below measurement resolution |
+
+The harness measured its own CPU with `getrusage` and sampled the combined CPU
+time of `mds` and `mds_stores` with `ps` at 10 ms resolution. These system-wide
+counters include unrelated work and exclude other workers. CPU time can exceed
+elapsed time when several cores work at once. Spotlight's result cap limits
+verification work in Everywhere, but a lookup returning nothing can still be
+expensive. Verifying 64 unchanged paths took a median 8.08 ms.
+
+The other 36 pairs used punctuation. In all 12 single-file cases, a fragment
+ending in a period such as `ewreceipt-61.` matched the local filename while
+Spotlight returned nothing. A separate `mdfind` check on the same folder
+found the file with `ewreceipt-61` and `ewreceipt-61.txt` but missed it with
+`ewreceipt-61.`.
+
+With Live Updates deliberately disabled, eight additional plain queries
+each corrected one stale file size. The updated result arrived a median
+858 ms after typing, including the second search. The control retained the
+old size. Eight more queries ending in a period left the old size on both sides.
+
+#### Does Spotlight find files that Live Updates misses?
+
+**Live Updates caught all 294 changes on its own.** Spotlight updated 148 of
+them sooner, including 24 of 98 newly created files. The benefit was largest
+while changes were arriving in bursts.
+
+| Change | Files tested | Earlier with Spotlight | Live-only misses after 20 s |
+| --- | ---: | ---: | ---: |
+| New filename | 98 | 24 | 0 |
+| Changed file size | 98 | 62 | 0 |
+| Renamed file, new name | 98 | 62 | 0 |
+
+Two independent indexes watched the same local folder with Live Updates on.
+One also ran real Spotlight queries. We timed index revisions from the end of
+each write batch, checked the expected name and size, and counted an early
+update only when the Spotlight reconciler actually wrote it before the control
+index caught up. Both indexes contained exactly the expected 294 test files at
+the final check, more than 20 seconds after the last change.
+
+Six single-file changes followed quiet periods of at least nine seconds.
+Spotlight wrote four first, two by less than 3 ms. During 24 successive batches
+of 12 changes, it got ahead in 12 batches, by a median **1.66 seconds** in those
+12. Live Updates alone took up to 9.15 seconds. Its batching delay increases
+under sustained activity.
+
+Every batch had a targeted search, immediately for single files and after
+roughly zero, one or 2.5 seconds for bursts. Files in each batch shared a term
+and appeared together. This deliberately busy workload favors Spotlight.
+It can't tell us how often Live Updates misses files in everyday use. Only
+files matching a search can benefit.
+
+### Packed metadata filters, December 2026
+
+For plain ASCII filenames with alphanumeric extensions, the cache decodes just
+the suffix. Other names use Foundation's path extension rules. Metadata-only
+queries that include every kind and hidden item skip the initial name scan.
+
+A separate release XCTest used 250 folders of 400 files, with 2% Unicode names
+and extensions cycling through PDF, pdf, log, Swift, png, html, gz and TXT.
+The cache was loaded with no prepared sort. Each measurement is the median of
+seven runs after a warm-up and includes exact counting, Name ordering and the
+first 200 result paths. All 12 queries compared had matching totals and ordered
+first-page ID hashes.
+
+| Query | Matches | Before | After |
+| --- | ---: | ---: | ---: |
+| `ext:pdf` | 25,000 | 53.19 ms | 11.27 ms |
+| `type:code` | 25,000 | 52.41 ms | 11.46 ms |
+| `report ext:pdf` | 24,500 | 48.45 ms | 11.51 ms |
+| `size:>100B` | 74,750 | 7.83 ms | 5.55 ms |
+
+The plain `report` query measured 4.79 ms before and 4.85 ms after.
+
+### Incremental filename-cache updates, December 2026
+
+A temporary bitmap marks old positions once for all affected sort orders. New
+IDs above the existing range append directly to the ID order. During a merge,
+the cache can copy 1,024 consecutive positions at a time when they all precede
+the next changed row. The bitmap uses one bit per row when needed. Synchronizing
+an unchanged set of index roots preserves the cache and its incremental updates.
+
+A release harness timed only `FilenameIndex.apply` on 100,000 files named
+`project-<number>.txt` in one directory with ascending Name, Size and Modified
+orders ready. Times are the sixth smallest of ten runs after a warm-up. They
+exclude database writes, lookup of changed rows, searches and UI updates.
+
+| Change | Before | After |
+| --- | ---: | ---: |
+| One size and modification date update | 4.55 ms | 0.47 ms |
+| 64 updates | 6.56 ms | 1.42 ms |
+| 16 appends | 4.81 ms | 0.70 ms |
+| 64 updates plus 16 appends | 14.19 ms | 3.77 ms |
+
+### Directory ranks for Path sorting, December 2026
+
+The temporary directory index used to copy a list of all ancestor IDs into each
+node. Each node now stores its parent, depth and one jump to an ancestor. Two
+consecutive jumps of equal length combine into a longer jump for the next child.
+This lets comparisons skip shared components while keeping storage proportional
+to the directory count and name bytes. ASCII comparisons read the original names
+as UTF-8. Unicode comparisons still use Foundation on temporarily assembled paths.
+
+A disposable optimized Swift harness on an Apple M1 compared the code at
+`c410b04` with the new version. It added directories named `d0`, `d1`, and so
+on under an empty-name root in parent-first order. Times are medians of 11 runs
+after one warm-up, alternating which version ran first.
+
+| Layout | Directories | Build before | Build after | Storage before | Storage after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chain | 128 | 0.43 ms | 0.05 ms | 113,586 B | 12,842 B |
+| Chain | 256 | 1.04 ms | 0.10 ms | 418,738 B | 25,938 B |
+| Chain | 2,048 | 21.23 ms | 0.78 ms | 24,762,314 B | 209,770 B |
+| Siblings | 2,048 | 9.86 ms | 1.45 ms | 291,738 B | 209,770 B |
+| Four children per parent | 8,192 | 45.35 ms | 6.72 ms | 1,560,794 B | 793,450 B |
+
+Storage estimates cover the retained directory index, excluding temporary
+allocations and the rest of the process. Timings cover only rank construction.
+The harness also checked that 10,000 path comparisons per layout and size
+agreed with the baseline. These synthetic ASCII timings exclude SQLite, sorting
+the files and drawing results.
+
+### Regex paging and remaining work
+
+Four unchanged 64-row pages over 256 distinct eligible filenames, plus repeated
+sort changes, now perform exactly 256 regex evaluations in total. Completed regex
+candidates share the existing single-query cache. Empty matches are reusable too.
+Changed filters, queries or index contents invalidate reuse, and cancellation
+cannot publish partial candidates.
+
+Affected cached sort orders still require a linear pass for some small patches.
+Change-journal overflow and ancestor lookup during deep event storms need
+larger controlled profiles. Cancellation
 budgets limit work between rows, not time spent inside one pathological Foundation
 regex match or Unicode wildcard fallback. Such adversarial timing experiments must
 remain bounded and process-isolated rather than risk hanging normal XCTest.

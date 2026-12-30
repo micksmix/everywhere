@@ -83,6 +83,7 @@ public final class Database: @unchecked Sendable {
     private let searchLock = NSLock()
     private var searchCancellation: SearchCancellation?
     private var searchPathIndex: PathSortIndex?
+    private var resolvePathStatement: OpaquePointer?
     private typealias BareRow = (id: Int64, parent: Int64, name: String, isDir: Bool, size: Int64, modified: Double)
     private var memoryRows: FilenameIndex?
     private var memoryVersion: Int64 = -1
@@ -257,6 +258,7 @@ public final class Database: @unchecked Sendable {
 
     deinit {
         sqlite3_update_hook(writer, nil, nil)
+        sqlite3_finalize(resolvePathStatement)
         sqlite3_finalize(upsertStatement)
         sqlite3_finalize(fastInsertStatement)
         sqlite3_finalize(childLookupStatement)
@@ -576,10 +578,17 @@ public final class Database: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
-        memoryRequiresFullReload = true
         try exec(writer, "BEGIN IMMEDIATE")
         do {
-            let oldRoots = try indexedChildren(parent: 0).map { $0.name.isEmpty ? "/" : $0.name }
+            let existingRoots = try indexedChildren(parent: 0)
+            let desiredNames = Set(desired.map { Data(($0 == "/" ? "" : $0).utf8) })
+            if existingRoots.count == desiredNames.count,
+               existingRoots.allSatisfy({ $0.isDirectory && desiredNames.contains(Data($0.name.utf8)) }) {
+                try exec(writer, "COMMIT")
+                return
+            }
+            memoryRequiresFullReload = true
+            let oldRoots = existingRoots.map { $0.name.isEmpty ? "/" : $0.name }
             let lookupRoots = Set(oldRoots + previousRoots.map(Walk.normalizePath))
             for path in desired {
                 let candidates = try lookupRoots.compactMap { try indexedRow(path: path, underRoot: $0) }
@@ -1273,12 +1282,7 @@ public final class Database: @unchecked Sendable {
                 selected = try memoryRows.select(request: request, cancellation: searchCancellation, filteredGroups: query.groups,
                                                 folderFilters: folderFilters, structured: structured, pathIndex: { try self.pathSortIndex() })
             }
-            let paths = try materializePaths(ids: selected.rows.map { $0.0.id })
-            let entries = selected.rows.map { row, name in
-                Entry(id: row.id, path: paths[row.id] ?? name, name: name, isDirectory: row.isDirectory,
-                      size: row.size, modified: Date(timeIntervalSince1970: row.modified))
-            }
-            return SearchResult(entries: entries, total: selected.total, elapsedMS: 0)
+            return try result(for: selected)
         }
         struct ScopeKey: Hashable {
             let paths: [String]
@@ -1357,7 +1361,7 @@ public final class Database: @unchecked Sendable {
             throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
         }
         defer { sqlite3_finalize(statement) }
-        var paths = ScanPaths(resolveParent: resolvePath, cacheLimit: 4_096)
+        var paths = ScanPaths(resolveParent: resolvePath)
         var selected = makeSortedPage(request)
         while try stepSearch(statement) == SQLITE_ROW {
             let row = Self.bareRow(statement)
@@ -1509,12 +1513,7 @@ public final class Database: @unchecked Sendable {
             guard let memoryRows else { return SearchResult(entries: [], total: 0, elapsedMS: 0) }
             let selected = try memoryRows.select(request: request, cancellation: searchCancellation, parsedQuery: parsed,
                                                  pathIndex: { try self.pathSortIndex() })
-            let paths = try materializePaths(ids: selected.rows.map { $0.0.id })
-            let entries = selected.rows.map { row, name in
-                Entry(id: row.id, path: paths[row.id] ?? name, name: name, isDirectory: row.isDirectory,
-                      size: row.size, modified: Date(timeIntervalSince1970: row.modified))
-            }
-            return SearchResult(entries: entries, total: selected.total, elapsedMS: 0)
+            return try result(for: selected)
         }
         let query = NameQuery(request, parsed: parsed)
         let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries WHERE name != ''"
@@ -1538,12 +1537,25 @@ public final class Database: @unchecked Sendable {
     private func result(for selected: inout SortedPage<BareRow>, total: Int? = nil) throws -> SearchResult {
         try searchCancellation?.check()
         let rows = try selected.page()
-        let paths = try materializePaths(ids: rows.map(\.id))
-        let entries = rows.map { row in
-            Entry(id: row.id, path: paths[row.id] ?? row.name, name: row.name, isDirectory: row.isDir,
-                  size: row.size, modified: Date(timeIntervalSince1970: row.modified))
+        return try result(for: rows, total: total ?? selected.total)
+    }
+
+    private func result(for selected: (rows: [(FilenameIndex.Row, String)], total: Int)) throws -> SearchResult {
+        let rows: [BareRow] = selected.rows.map { row, name in
+            (row.id, row.parent, name, row.isDirectory, row.size, row.modified)
         }
-        return SearchResult(entries: entries, total: total ?? selected.total, elapsedMS: 0)
+        return try result(for: rows, total: selected.total)
+    }
+
+    private func result<Rows: Collection>(for rows: Rows, total: Int) throws -> SearchResult where Rows.Element == BareRow {
+        let parentIDs = Set(rows.lazy.map(\.parent).filter { $0 != 0 })
+        let paths = try materializePaths(ids: Array(parentIDs))
+        let entries = rows.map { row in
+            let path = paths[row.parent].map { $0 + "/" + row.name } ?? row.name
+            return Entry(id: row.id, path: path, name: row.name, isDirectory: row.isDir,
+                         size: row.size, modified: Date(timeIntervalSince1970: row.modified))
+        }
+        return SearchResult(entries: entries, total: total, elapsedMS: 0)
     }
 
     private func makeSortedPage(_ request: SearchRequest) -> SortedPage<BareRow> {
@@ -1591,10 +1603,7 @@ public final class Database: @unchecked Sendable {
         var selected = makeSortedPage(request)
         guard let prefixLimit = selected.prefixLimit else { return nil }
         let conditions = visibilityConditions(request)
-        let count = request.includeHidden && request.kind == .all
-            ? "SELECT (SELECT count(*) FROM entries) - (SELECT count(*) FROM entries WHERE parent = 0 AND name = '')"
-            : "SELECT count(*) FROM entries WHERE \(conditions)"
-        let total = try searchCount(count)
+        let total = try searchCount(visibleCountSQL(request))
         guard request.offset < total else { return SearchResult(entries: [], total: total, elapsedMS: 0) }
         let direction = request.ascending ? "ASC" : "DESC"
         let sql = "SELECT id, parent, name, is_dir, size, modified FROM entries INDEXED BY entries_size WHERE \(conditions) ORDER BY size \(direction)"
@@ -1637,6 +1646,13 @@ public final class Database: @unchecked Sendable {
         return conditions
     }
 
+    private func visibleCountSQL(_ request: SearchRequest, predicate: String? = nil) -> String {
+        if request.includeHidden && request.kind == .all && predicate == nil {
+            return "SELECT (SELECT count(*) FROM entries) - (SELECT count(*) FROM entries WHERE parent = 0 AND name = '') AS total"
+        }
+        return "SELECT count(*) AS total FROM entries WHERE \(visibilityConditions(request, predicate: predicate))"
+    }
+
     private func recentItems(_ request: SearchRequest, cte: String = "", predicate: String? = nil) throws -> SearchResult {
         let conditions = visibilityConditions(request, predicate: predicate)
         let columns = "id, parent, name, is_dir, size, modified"
@@ -1644,7 +1660,7 @@ public final class Database: @unchecked Sendable {
         let limit = max(1, min(request.limit, 100_000))
         let offset = max(0, request.offset)
         let page = "\(sort) LIMIT \(limit) OFFSET \(offset)"
-        let count = "SELECT count(*) AS total FROM entries WHERE \(conditions)"
+        let count = visibleCountSQL(request, predicate: predicate)
         var total = 0
         var rows: [BareRow] = []
         if !cte.isEmpty, offset <= 2_048 - limit {
@@ -1668,11 +1684,7 @@ public final class Database: @unchecked Sendable {
         if rows.count < min(limit, max(0, total - offset)) {
             rows = try bareRows(cte + "SELECT \(columns) FROM entries WHERE \(conditions) \(page)")
         }
-        let paths = try materializePaths(ids: rows.map(\.id))
-        let entries = rows.map { row in
-            Entry(id: row.id, path: paths[row.id] ?? row.name, name: row.name, isDirectory: row.isDir, size: row.size, modified: Date(timeIntervalSince1970: row.modified))
-        }
-        return SearchResult(entries: entries, total: total, elapsedMS: 0)
+        return try result(for: rows, total: total)
     }
 
     private func ftsSearch(_ request: SearchRequest, match: String) throws -> SearchResult {
@@ -1719,11 +1731,7 @@ public final class Database: @unchecked Sendable {
         }
         if sortByPath { return try result(for: &selected) }
         let total = request.matchCase ? caseTotal : try count(match: match, request: request)
-        let paths = try materializePaths(ids: rows.map(\.id))
-        let entries = rows.map { row in
-            Entry(id: row.id, path: paths[row.id] ?? row.name, name: row.name, isDirectory: row.isDir, size: row.size, modified: Date(timeIntervalSince1970: row.modified))
-        }
-        return SearchResult(entries: entries, total: total, elapsedMS: 0)
+        return try result(for: rows, total: total)
     }
 
     private func regexSearch(_ request: SearchRequest, useMemory: Bool) throws -> SearchResult {
@@ -1739,12 +1747,7 @@ public final class Database: @unchecked Sendable {
                                                           pathIndex: { try self.pathSortIndex() }) { name in
                     box.matches(name)
                 }
-                let paths = try materializePaths(ids: selected.rows.map { $0.0.id })
-                let entries = selected.rows.map { row, name in
-                    Entry(id: row.id, path: paths[row.id] ?? name, name: name, isDirectory: row.isDirectory,
-                          size: row.size, modified: Date(timeIntervalSince1970: row.modified))
-                }
-                return SearchResult(entries: entries, total: selected.total, elapsedMS: 0)
+                return try result(for: selected)
             }
         }
 
@@ -1923,7 +1926,7 @@ public final class Database: @unchecked Sendable {
 
     private struct ScanPaths {
         let resolveParent: (Int64) throws -> String?
-        var cacheLimit = Int.max
+        let cacheLimit = 4_096
         var prefixes: [Int64: String] = [:]
 
         mutating func fullPath(for row: BareRow) throws -> String {
@@ -1936,7 +1939,13 @@ public final class Database: @unchecked Sendable {
                 if prefixes.count == cacheLimit { prefixes.removeAll(keepingCapacity: true) }
                 prefixes[row.parent] = prefix
             }
-            return prefix.isEmpty ? "" : prefix + row.name
+            guard !prefix.isEmpty else { return "" }
+            let path = prefix + row.name
+            if row.isDir {
+                if prefixes.count == cacheLimit { prefixes.removeAll(keepingCapacity: true) }
+                prefixes[row.id] = path + "/"
+            }
+            return path
         }
     }
 
@@ -1973,19 +1982,21 @@ public final class Database: @unchecked Sendable {
     }
 
     private func resolvePath(for id: Int64) throws -> String? {
-        let sql = """
-        WITH RECURSIVE up(parent, path) AS (
-            SELECT parent, name FROM entries WHERE id = ?1
-            UNION ALL
-            SELECT e.parent, e.name || '/' || up.path FROM entries e JOIN up ON up.parent = e.id
-        )
-        SELECT path FROM up WHERE parent = 0
-        """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(searchReader, sql, -1, &statement, nil) == SQLITE_OK, let prepared = statement else {
-            throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
+        if resolvePathStatement == nil {
+            let sql = """
+            WITH RECURSIVE up(parent, path) AS (
+                SELECT parent, name FROM entries WHERE id = ?1
+                UNION ALL
+                SELECT e.parent, e.name || '/' || up.path FROM entries e JOIN up ON up.parent = e.id
+            )
+            SELECT path FROM up WHERE parent = 0
+            """
+            guard sqlite3_prepare_v2(searchReader, sql, -1, &resolvePathStatement, nil) == SQLITE_OK else {
+                throw DatabaseError.sql(Self.errorMessage(searchReader), sql: sql)
+            }
         }
-        defer { sqlite3_finalize(prepared) }
+        let prepared = resolvePathStatement!
+        defer { sqlite3_reset(prepared) }
         sqlite3_bind_int64(prepared, 1, id)
         guard try stepSearch(prepared) == SQLITE_ROW else { return nil }
         return sqlite3_column_text(prepared, 0).map { String(cString: $0) }

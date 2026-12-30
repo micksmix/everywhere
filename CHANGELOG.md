@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.0
+
+- Add optional [Spotlight refresh](docs/USER_GUIDE.md#refresh-filename-matches-with-spotlight) for new and changed files in **Settings → Indexing**. It’s off by default.
+- Speed up clearing searches, paging, extension filters and path matching. Sorting deep paths uses less memory.
+- Keep folder dates current and skip automatic result refreshes while the window is hidden.
+
 ## 1.19.0
 
 - Build visual queries in Structured Search with grouped filters, folder sizes, and optional indexing of Finder tags and last-opened dates ([#8](https://github.com/micksmix/everywhere/issues/8)).
